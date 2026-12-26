@@ -152,3 +152,28 @@ test('search by last 4 digits lists matching cars with thumbnails', { skip: skip
   const ok = await page.evaluate(async (src) => (await fetch(src)).headers.get('content-type'), thumb);
   assert.equal(ok, 'image/jpeg');
 });
+
+test('Chrome reports no warnings or issues on any page', { skip: skip() }, async () => {
+  const ctx = await browser.newContext(IPHONE_SE_2);
+  const p = await ctx.newPage();
+  const problems = [];
+  const cdp = await ctx.newCDPSession(p);
+  cdp.on('Audits.issueAdded', ({ issue }) => problems.push(`${p.url()}: ${issue.code} ${JSON.stringify(issue.details)}`));
+  cdp.on('Log.entryAdded', ({ entry }) => problems.push(`${p.url()}: ${entry.level} ${entry.text}`));
+  p.on('console', (m) => { if (m.type() !== 'log') problems.push(`${p.url()}: ${m.type()} ${m.text()}`); });
+  const visit = async (url) => {
+    await p.goto(url);
+    await cdp.send('Audits.enable');
+    await cdp.send('Log.enable');
+    await p.waitForTimeout(200);
+  };
+  await visit(`${srv.url}/login`);
+  await signIn(p, srv.url);
+  const billId = db().prepare('SELECT id FROM bills WHERE deleted_at IS NULL LIMIT 1').get().id;
+  for (const u of ['/', '/add', '/search', '/search?q=1234', '/cars/MH12AB1234', `/bills/${billId}`,
+    `/bills/${billId}/pages/1`, `/bills/${billId}/edit`, '/backup']) {
+    await visit(srv.url + u);
+  }
+  await ctx.close();
+  assert.deepEqual(problems, []);
+});

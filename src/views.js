@@ -30,6 +30,7 @@ export function createViews({ timeZone }) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b3d91">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Shree Motors">
 <link rel="icon" href="/static/icon.svg">
@@ -72,6 +73,7 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
         showNav: false,
         body: `<form method="post" action="/login" class="stack">
   <h1 class="center">${esc(ctx.t('appName'))}</h1>
+  <input id="username" name="username" type="text" autocomplete="username" value="${esc(ctx.t('appName'))}" hidden>
   <label for="password">${esc(ctx.t('password'))}</label>
   <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
   <label class="check"><input type="checkbox" id="show-password"> ${esc(ctx.t('showPassword'))}</label>
@@ -108,9 +110,9 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
   <input id="reg" name="reg" value="${esc(reg)}" required autocomplete="off" autocapitalize="characters"
     autocorrect="off" spellcheck="false" maxlength="16" class="reg-input" placeholder="${esc(t('carNumberHint'))}">
 
-  <label>${esc(t('billPhotos'))}</label>
+  <p id="photos-label" class="field-label">${esc(t('billPhotos'))}</p>
   <div id="previews" class="previews"></div>
-  <div class="photo-btns">
+  <div class="photo-btns" role="group" aria-labelledby="photos-label">
     <label class="btn secondary file-btn" for="camera-input"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.6l1.6-2.2h6.6L16.9 7h2.6A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.6"/></svg><span id="camera-text">${esc(t('takePhoto'))}</span></label>
     <input id="camera-input" type="file" accept="image/*" capture="environment" class="visually-hidden">
     <label class="btn secondary file-btn" for="photo-input"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.8"/><path d="m21 15.5-5-5L5 20"/></svg><span id="gallery-text">${esc(t('chooseGallery'))}</span></label>

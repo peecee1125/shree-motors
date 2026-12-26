@@ -65,7 +65,8 @@ a { color: var(--blue); }
 .big-btn:active { transform: scale(.98); }
 
 .stack { display: flex; flex-direction: column; }
-label { font-weight: 700; margin-top: 12px; }
+label, .field-label { font-weight: 700; margin-top: 12px; }
+.field-label { margin-bottom: 0; }
 input[type=text], input:not([type]), input[type=password], input[type=date], input[name=q] {
   width: 100%; font-size: 1.2rem; padding: 14px; min-height: 60px;
   border: 2px solid var(--border); border-radius: 12px; background: #fff; color: var(--text);
