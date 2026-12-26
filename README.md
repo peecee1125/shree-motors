@@ -20,9 +20,12 @@ Requires Node.js 22.13 or newer.
 
 ```sh
 npm install
-APP_PASSWORD=some-password npm run dev
-# open http://localhost:3000
+cp .env.example .env   # then set APP_PASSWORD
+npm run dev
+# open http://localhost:3000, or http://<this-computer's-ip>:3000 from a phone on the same Wi-Fi
 ```
+
+Photos and the database are saved in `./data`.
 
 Run the tests with `npm test`.
 
