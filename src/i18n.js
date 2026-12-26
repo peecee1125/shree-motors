@@ -43,6 +43,28 @@ const STRINGS = {
   signOut: ['Sign out', 'लॉग आउट'],
   otherLang: ['हिंदी', 'English'],
   notFound: ['Not found', 'नहीं मिला'],
+  menu: ['Menu', 'मेन्यू'],
+  homeHello: ['What would you like to do?', 'आप क्या करना चाहते हैं?'],
+  addBillSub: ['Take a photo of a new bill', 'नए बिल की फ़ोटो लें'],
+  findBillsSub: ['Search old bills by car number', 'गाड़ी नंबर से पुराने बिल देखें'],
+  backupAndAccount: ['Backup & sign out', 'बैकअप और लॉग आउट'],
+  carBills: ['Car bills', 'गाड़ी के बिल'],
+  bill: ['Bill', 'बिल'],
+  pages: ['Pages', 'पेज'],
+  changeNumberShort: ['Change number', 'नंबर बदलें'],
+  clearDate: ['Clear date', 'तारीख हटाएँ'],
+  signOutHelp: ['Only sign out if someone else will use this phone. You will need the password to sign in again.', 'सिर्फ़ तभी लॉग आउट करें जब यह फ़ोन कोई और इस्तेमाल करेगा। फिर से लॉग इन के लिए पासवर्ड चाहिए होगा।'],
+  signOutQuestion: ['Sign out of this phone?', 'इस फ़ोन से लॉग आउट करें?'],
+  signOutExplain: ['You will need the workshop password to sign in again.', 'फिर से लॉग इन करने के लिए वर्कशॉप का पासवर्ड चाहिए होगा।'],
+  yesSignOut: ['Yes, sign out', 'हाँ, लॉग आउट करें'],
+  draftRestored: ['Your unsaved bill is still here. Check it and press Save.', 'आपका बिना सेव किया बिल यहीं है। देखें और सेव दबाएँ।'],
+  preparing: ['Getting photo ready…', 'फ़ोटो तैयार हो रही है…'],
+  savedOffline: ['No internet. The bill is kept on this phone and will upload by itself when internet is back.', 'इंटरनेट नहीं है। बिल इस फ़ोन में रखा है, इंटरनेट आने पर अपने आप अपलोड होगा।'],
+  outboxWaiting: ['{n} bill(s) waiting for internet to upload.', '{n} बिल इंटरनेट का इंतज़ार कर रहे हैं।'],
+  outboxUploading: ['Uploading {n} saved bill(s)…', '{n} रखे हुए बिल अपलोड हो रहे हैं…'],
+  outboxFailed: ['The bill for {reg} could not be uploaded. Please add it again.', '{reg} का बिल अपलोड नहीं हो सका। कृपया फिर से जोड़ें।'],
+  ok: ['OK', 'ठीक है'],
+  outboxDone: ['Saved bills uploaded ✔', 'रखे हुए बिल अपलोड हो गए ✔'],
   close: ['✕ Close', '✕ बंद करें'],
   prevPage: ['‹ Previous', '‹ पिछला'],
   nextPage: ['Next ›', 'अगला ›'],
@@ -63,6 +85,7 @@ const STRINGS = {
   msg_saved: ['Bill saved ✔', 'बिल सेव हो गया ✔'],
   msg_updated: ['Car number changed ✔', 'गाड़ी नंबर बदल गया ✔'],
   msg_deleted: ['Bill deleted', 'बिल हटा दिया गया'],
+  msg_signed_out: ['Signed out.', 'लॉग आउट हो गया।'],
   msg_backup_done: ['Backup done ✔', 'बैकअप हो गया ✔'],
   err_password: ['Wrong password. Try again.', 'गलत पासवर्ड। फिर से कोशिश करें।'],
   err_locked: ['Too many tries. Wait 15 minutes.', 'बहुत ज़्यादा कोशिशें। 15 मिनट रुकें।'],
@@ -95,7 +118,12 @@ export const hasKey = (key) => Object.hasOwn(STRINGS, key);
 export function clientStrings(t) {
   return Object.fromEntries(
     ['remove', 'pageN', 'takePhoto', 'takeNextPhoto', 'saving', 'saveBill', 'err_photo', 'err_reg', 'err_network', 'err_photo_count', 'err_photo_type', 'err_photo_size', 'err_date',
-      'err_timeout', 'datePlaceholder', 'dupQuestion', 'dupExplain', 'saveAnyway', 'cancel']
+      'err_timeout', 'datePlaceholder', 'draftRestored', 'preparing', 'savedOffline']
       .map((k) => [k, t(k, { n: '{n}' })])
   );
+}
+
+// Strings for the script that runs on every page (uploads saved while offline).
+export function commonStrings(t) {
+  return Object.fromEntries(['outboxWaiting', 'outboxUploading', 'outboxDone', 'outboxFailed', 'ok'].map((k) => [k, t(k, { n: '{n}', reg: '{reg}' })]));
 }

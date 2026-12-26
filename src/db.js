@@ -41,6 +41,9 @@ export function openDb(file, { timeZone = 'Asia/Kolkata' } = {}) {
     CREATE INDEX IF NOT EXISTS idx_photos_bill ON photos(bill_id);
   `);
   addColumnIfMissing(db, 'photos', 'thumb_path', 'TEXT');
+  // Random id the phone sends with each new bill, so a retried upload doesn't save the bill twice.
+  addColumnIfMissing(db, 'bills', 'client_id', 'TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_bills_client_id ON bills(client_id) WHERE client_id IS NOT NULL');
   // Upload date in the workshop's time zone, so bills uploaded after midnight IST aren't dated the day before.
   if (addColumnIfMissing(db, 'bills', 'upload_date', 'TEXT')) {
     db.prepare(`UPDATE bills SET upload_date = date(created_at, ?) WHERE upload_date IS NULL`)
@@ -62,7 +65,8 @@ const fuzzySql = (col) => CONFUSABLE.reduce((s, [a, b]) => `REPLACE(${s}, '${a}'
 
 export function createRepo(db) {
   const q = {
-    insertBill: db.prepare('INSERT INTO bills (reg_no, bill_date, upload_date) VALUES (?, ?, ?)'),
+    insertBill: db.prepare('INSERT INTO bills (reg_no, bill_date, upload_date, client_id) VALUES (?, ?, ?, ?)'),
+    byClientId: db.prepare('SELECT id FROM bills WHERE client_id = ?'),
     insertPhoto: db.prepare(
       'INSERT INTO photos (bill_id, position, file_path, mime_type, size_bytes, thumb_path) VALUES (?, ?, ?, ?, ?, ?)'
     ),
@@ -87,10 +91,10 @@ export function createRepo(db) {
   };
 
   return {
-    createBill(regNo, billDate, uploadDate, photos) {
+    createBill(regNo, billDate, uploadDate, photos, clientId = null) {
       db.exec('BEGIN');
       try {
-        const { lastInsertRowid } = q.insertBill.run(regNo, billDate || null, uploadDate);
+        const { lastInsertRowid } = q.insertBill.run(regNo, billDate || null, uploadDate, clientId);
         const billId = Number(lastInsertRowid);
         photos.forEach((p, i) =>
           q.insertPhoto.run(billId, i + 1, p.filePath, p.mimeType, p.size, p.thumbPath ?? null));
@@ -107,6 +111,7 @@ export function createRepo(db) {
       return bill;
     },
     getPhoto: (id) => q.getPhoto.get(id),
+    billIdForClientId: (clientId) => (clientId ? q.byClientId.get(clientId)?.id ?? null : null),
     billsForReg: (reg) => q.billsForReg.all(reg),
     // Matches anywhere in the number; exact matches first, then numbers ending with the query.
     findCars(query) {

@@ -3,8 +3,11 @@ export function normalizeReg(input) {
   return String(input ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
+// All must match. Also sent to the Add Bill page so the phone checks the same rule.
+export const REG_RULES = [/^[A-Z0-9]{5,12}$/, /[A-Z]/, /[0-9]/];
+
 export function isValidReg(reg) {
-  return /^[A-Z0-9]{5,12}$/.test(reg) && /[A-Z]/.test(reg) && /[0-9]/.test(reg);
+  return REG_RULES.every((r) => r.test(reg));
 }
 
 // "MH12AB1234" -> "MH 12 AB 1234" for easier reading; other formats are shown as typed.

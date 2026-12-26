@@ -11,12 +11,12 @@ Screenshots are at iPhone SE (2nd gen) resolution (750×1334). They are generate
 | Sign in | Home | Add a bill |
 |:---:|:---:|:---:|
 | <img src="docs/screenshots/01-sign-in.png" width="230"> | <img src="docs/screenshots/02-home.png" width="230"> | <img src="docs/screenshots/03-add-bill.png" width="230"> |
-| One shared workshop password. Phones stay signed in for 30 days. | Two big buttons: **Add Bill** and **Find Bills**. | Type the car number, add photos, optionally set the bill date. |
+| One shared workshop password. Phones stay signed in for 30 days. | Two big choices: **Add Bill** and **Find Bills**. | Type the car number, add photos, optionally set the bill date. Fits one screen. |
 
 | One photo per page | Saved | Full-screen viewer |
 |:---:|:---:|:---:|
 | <img src="docs/screenshots/04-add-bill-with-photos.png" width="230"> | <img src="docs/screenshots/05-bill-saved.png" width="230"> | <img src="docs/screenshots/06-photo-viewer.png" width="230"> |
-| Two big buttons: **📷 Take photo** opens the camera, **🖼️ From gallery** picks one or more saved photos. Wrong page? Tap its red **✕**. | Clear confirmation, then the bill is shown. | Pinch to zoom, swipe or tap **Next ›** for the next page, big **✕ Close**. |
+| **Take photo** opens the camera, **From gallery** picks one or more saved photos. Wrong page? Tap its red **✕**. | Clear confirmation, then the bill is shown. | Pinch to zoom, swipe or tap **Next ›** for the next page, big **✕ Close**. |
 
 | Find bills | Search by last 4 digits | A car's history |
 |:---:|:---:|:---:|
@@ -28,16 +28,23 @@ Screenshots are at iPhone SE (2nd gen) resolution (750×1334). They are generate
 | <img src="docs/screenshots/10-duplicate-warning.png" width="230"> | <img src="docs/screenshots/11-change-car-number.png" width="230"> | <img src="docs/screenshots/12-delete-bill.png" width="230"> |
 | Asks before saving a second bill for the same car on the same date. | Change the car number on a bill. | Always asks first. Photos stay on disk. |
 
-| Backup | हिंदी | हिंदी |
+| Backup & sign out | Sign out asks first | हिंदी |
 |:---:|:---:|:---:|
-| <img src="docs/screenshots/13-backup.png" width="230"> | <img src="docs/screenshots/14-home-hindi.png" width="230"> | <img src="docs/screenshots/15-add-bill-hindi.png" width="230"> |
-| Automatic nightly backup, plus **Back up now**. | English / हिंदी switch at the top right, remembered per phone. | |
+| <img src="docs/screenshots/13-backup-and-sign-out.png" width="230"> | <img src="docs/screenshots/14-sign-out-confirm.png" width="230"> | <img src="docs/screenshots/15-home-hindi.png" width="230"> |
+| Automatic nightly backup, plus **Back up now**. Sign out is kept here, away from everyday buttons. | So nobody gets locked out by a stray tap. | English / हिंदी switch at the top right, remembered per phone. |
 
 Other details:
 
-- Photos are resized on the phone (about 2200px JPEG) before upload, plus a small thumbnail for lists,
-  so uploads are quick on mobile data and lists load fast.
-- If the signal drops, the upload stops with a "try again" message and the chosen photos are kept.
+- **Built for older eyes and hands:** large text that also follows the iPhone's own text size setting
+  (Settings › Display & Brightness › Text Size), strong contrast, every button at least 44pt, and a visible
+  press effect on every tap.
+- **Photos are made small on the phone** as soon as they are picked (about 2200px JPEG, plus a thumbnail for lists),
+  so old phones don't run out of memory and uploads are quick on mobile data.
+- **Nothing is lost by accident:** the car number, date and photos are kept on the phone until the bill is saved,
+  so going Back, switching language or closing Safari doesn't lose them.
+- **Works with a weak signal:** if there's no internet when **Save** is pressed (or the upload stalls), the bill is
+  kept on the phone and uploads by itself when the connection is back. A yellow note shows how many are waiting.
+- **Home Screen app:** add it from Safari (Share › Add to Home Screen) for a full-screen app with its own icon.
 - After 10 wrong passwords an address is blocked for 15 minutes (100 wrong passwords from anywhere blocks all sign-ins for 15 minutes).
 - Bills are dated by the bill date if entered, otherwise the upload date in India time.
 
@@ -223,6 +230,7 @@ All settings go in `.env`. See [.env.example](.env.example) for the full list wi
 npm test               # server tests (no browser needed)
 npm run test:e2e       # browser tests at iPhone SE size (needs Google Chrome)
 npm run screenshots    # regenerate docs/screenshots (needs Google Chrome)
+npm run icons          # redraw the PNG app icons from public/icon.svg (needs Google Chrome)
 ```
 
 Code layout: `src/` server (Express, built-in SQLite), `public/` browser scripts and styles, `test/` server tests,

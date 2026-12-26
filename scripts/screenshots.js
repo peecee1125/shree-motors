@@ -35,10 +35,13 @@ async function main() {
       await page.screenshot({ path: path.join(OUT, `${name}.png`) });
       console.log(`  ${name}.png`);
     };
+    const photosReady = () => page.waitForFunction(() => !document.querySelector('.preview.busy'));
+    const clearDraft = () => page.evaluate(() => window.SMStore.clearDraft());
     const addBill = async (reg, files, date) => {
       await page.goto(`${srv.url}/add`);
       await page.fill('#reg', reg);
       await page.setInputFiles('#photo-input', files);
+      await photosReady();
       if (date) await page.fill('#bill_date', date);
       await page.click('#save-btn');
       await page.waitForURL(/msg=saved/);
@@ -69,8 +72,8 @@ async function main() {
     await shot('03-add-bill');
     await page.fill('#reg', 'mh 12 ab 1234');
     await page.setInputFiles('#photo-input', [page1, page2]);
-    await page.locator('#previews').scrollIntoViewIfNeeded();
-    await page.evaluate(() => window.scrollBy(0, -150));
+    await photosReady();
+    await page.locator('#reg').blur();
     await shot('04-add-bill-with-photos');
     await page.click('#save-btn');
     await page.waitForURL(/msg=saved/);
@@ -96,10 +99,13 @@ async function main() {
     // Duplicate warning
     await page.goto(`${srv.url}/add?reg=MH12AB1234`);
     await page.setInputFiles('#photo-input', page1);
+    await photosReady();
     await page.click('#save-btn');
     await page.waitForSelector('#dup-box:not([hidden])');
     await page.waitForTimeout(600);
     await shot('10-duplicate-warning');
+    await page.click('#dup-no');
+    await clearDraft();
 
     // Fixing mistakes
     await page.goto(`${billUrl}/edit`);
@@ -112,13 +118,15 @@ async function main() {
     await page.goto(`${srv.url}/backup`);
     await page.click('button[type=submit]');
     await page.waitForURL(/msg=backup_done/);
-    await shot('13-backup');
+    await shot('13-backup-and-sign-out');
+    await page.goto(`${srv.url}/logout`);
+    await shot('14-sign-out-confirm');
 
     // Hindi
     await page.goto(`${srv.url}/lang/hi?next=/`);
-    await shot('14-home-hindi');
+    await shot('15-home-hindi');
     await page.goto(`${srv.url}/add`);
-    await shot('15-add-bill-hindi');
+    await shot('16-add-bill-hindi');
   } finally {
     await browser.close();
     await srv.stop();

@@ -79,7 +79,7 @@ export function createApp(config) {
     t: req.t,
     lang: req.lang,
     path: req.originalUrl,
-    msg: ['saved', 'updated', 'deleted', 'backup_done'].includes(req.query.msg) ? req.query.msg : null,
+    msg: ['saved', 'updated', 'deleted', 'backup_done', 'signed_out'].includes(req.query.msg) ? req.query.msg : null,
     error: hasKey(`err_${req.query.error}`) ? req.query.error : null,
     ...extra,
   });
@@ -108,7 +108,7 @@ export function createApp(config) {
 
   app.post('/logout', (req, res) => {
     auth.logout(req, res);
-    res.redirect(303, '/login');
+    res.redirect(303, '/login?msg=signed_out');
   });
 
   // Everything below requires sign-in.
@@ -119,6 +119,7 @@ export function createApp(config) {
   });
 
   app.get('/', (req, res) => send(res, views.home(ctx(req))));
+  app.get('/logout', (req, res) => send(res, views.signOut(ctx(req))));
 
   app.get('/add', (req, res) => {
     const reg = normalizeReg(req.query.reg);
@@ -178,6 +179,14 @@ export function createApp(config) {
       const thumbs = req.files?.thumbs || [];
       const reg = normalizeReg(req.body?.reg);
       const billDate = String(req.body?.bill_date || '').trim();
+      const clientId = /^[\w-]{8,64}$/.test(req.body?.client_id ?? '') ? req.body.client_id : null;
+      const alreadySaved = () => {
+        const id = repo.billIdForClientId(clientId);
+        if (!id) return false;
+        removeFiles([...photos, ...thumbs]);
+        res.redirect(303, `/bills/${id}?msg=saved`);
+        return true;
+      };
       const fail = (code) => {
         removeFiles([...photos, ...thumbs]);
         const qs = new URLSearchParams({ error: code, reg });
@@ -191,16 +200,18 @@ export function createApp(config) {
         console.error('Upload failed', err);
         return fail('network');
       }
+      if (alreadySaved()) return;
       if (!isValidReg(reg)) return fail('reg');
       if (!photos.length) return fail('photo');
       if (billDate && !isValidBillDate(billDate)) return fail('date');
 
       try {
         const { paired, unused } = pairThumbs(photos, thumbs);
-        const id = repo.createBill(reg, billDate || null, todayIn(config.timeZone), paired);
+        const id = repo.createBill(reg, billDate || null, todayIn(config.timeZone), paired, clientId);
         removeFiles(unused);
         res.redirect(303, `/bills/${id}?msg=saved`);
       } catch (e) {
+        if (alreadySaved()) return; // the same upload arrived twice at the same moment
         console.error('Saving bill failed', e);
         fail('network');
       }

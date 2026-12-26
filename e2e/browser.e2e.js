@@ -28,21 +28,40 @@ after(async () => {
 const skip = () => (browser ? false : 'Google Chrome is not installed');
 const db = () => srv.app.db;
 
+// Add Bill with no leftover draft or queued uploads from earlier tests.
+async function freshAdd(query = '') {
+  await page.goto(`${srv.url}/add${query}`);
+  await page.evaluate(async () => {
+    await window.SMStore.clearDraft();
+    for (const b of await window.SMStore.listOutbox()) await window.SMStore.deleteOutbox(b.id);
+  });
+  await page.goto(`${srv.url}/add${query}`);
+}
+// Photos are shrunk as soon as they are picked; wait until every page is ready.
+const photosReady = () => page.waitForFunction(() => !document.querySelector('.preview.busy'));
+async function addPhotos(selector, files) {
+  await page.setInputFiles(selector, files);
+  await photosReady();
+}
+
 test('add a two-page bill: pages listed, shrunk, thumbnails made, bill saved', { skip: skip() }, async () => {
-  await page.goto(`${srv.url}/add`);
+  await freshAdd();
   await page.fill('#reg', 'mh12ab1234');
   assert.equal(await page.inputValue('#reg'), 'MH12AB1234');
 
   assert.equal(await page.getAttribute('#camera-input', 'capture'), 'environment');
   assert.equal(await page.textContent('#camera-text'), 'Take photo');
-  await page.setInputFiles('#camera-input', photo1);
+  await addPhotos('#camera-input', photo1);
   assert.equal(await page.textContent('#camera-text'), 'Next page');
-  await page.setInputFiles('#photo-input', photo2);
+  await addPhotos('#photo-input', photo2);
   assert.equal(await page.textContent('#bill_date_text'), 'dd/mm/yyyy');
+  assert.ok(await page.isHidden('#date-clear'));
   await page.fill('#bill_date', '2026-03-05');
   assert.equal(await page.textContent('#bill_date_text'), '05/03/2026');
-  await page.fill('#bill_date', '');
+  await page.click('#date-clear');
+  assert.equal(await page.inputValue('#bill_date'), '');
   assert.equal(await page.textContent('#bill_date_text'), 'dd/mm/yyyy');
+  assert.ok(await page.isHidden('#date-clear'));
   assert.deepEqual(await page.locator('.preview span').allTextContents(), ['Page 1', 'Page 2']);
 
   await page.click('#save-btn');
@@ -60,14 +79,32 @@ test('add a two-page bill: pages listed, shrunk, thumbnails made, bill saved', {
 });
 
 test('removing a page renumbers the rest', { skip: skip() }, async () => {
-  await page.goto(`${srv.url}/add`);
-  await page.setInputFiles('#photo-input', [photo1, photo2, photo1]);
+  await freshAdd();
+  await addPhotos('#photo-input', [photo1, photo2, photo1]);
   await page.locator('.preview button').nth(0).click();
   assert.deepEqual(await page.locator('.preview span').allTextContents(), ['Page 1', 'Page 2']);
 });
 
-test('missing car number or photo shows a clear message without uploading', { skip: skip() }, async () => {
-  await page.goto(`${srv.url}/add`);
+test('picked photos and car number survive leaving the page or switching language', { skip: skip() }, async () => {
+  await freshAdd();
+  await page.fill('#reg', 'DL3CAB9876');
+  await addPhotos('#photo-input', [photo1, photo2]);
+  await page.waitForTimeout(500); // draft is saved shortly after the last change
+  await page.click('.top-lang');
+  await page.waitForURL(`${srv.url}/add`);
+  await page.waitForSelector('#draft-note:not([hidden])');
+  assert.equal(await page.inputValue('#reg'), 'DL3CAB9876');
+  assert.deepEqual(await page.locator('.preview span').allTextContents(), ['पेज 1', 'पेज 2']);
+  await page.click('.top-lang');
+  await page.waitForURL(`${srv.url}/add`);
+});
+
+test('missing or wrong car number, or no photo, shows a clear message without uploading', { skip: skip() }, async () => {
+  await freshAdd();
+  await page.click('#save-btn');
+  assert.equal(await page.textContent('#form-error'), 'Please type a correct car number.');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'reg');
+  await page.fill('#reg', 'MHABCDE');
   await page.click('#save-btn');
   assert.equal(await page.textContent('#form-error'), 'Please type a correct car number.');
   await page.fill('#reg', 'KA01XY1234');
@@ -77,11 +114,12 @@ test('missing car number or photo shows a clear message without uploading', { sk
 
 test('a second bill for the same car on the same day asks first', { skip: skip() }, async () => {
   const count = () => db().prepare("SELECT COUNT(*) AS n FROM bills WHERE reg_no = 'MH12AB1234'").get().n;
-  await page.goto(`${srv.url}/add?reg=MH12AB1234`);
-  await page.setInputFiles('#photo-input', photo1);
+  await freshAdd('?reg=MH12AB1234');
+  await addPhotos('#photo-input', photo1);
   await page.click('#save-btn');
   await page.waitForSelector('#dup-box:not([hidden])');
   assert.ok(await page.isHidden('#save-btn'));
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'dup-yes');
 
   await page.click('#dup-no');
   assert.ok(await page.isHidden('#dup-box'));
@@ -95,9 +133,9 @@ test('a second bill for the same car on the same day asks first', { skip: skip()
 });
 
 test('server-side errors come back as a message and keep the chosen photos', { skip: skip() }, async () => {
-  await page.goto(`${srv.url}/add`);
+  await freshAdd();
   await page.fill('#reg', 'KA01XY1234');
-  await page.setInputFiles('#photo-input', photo1);
+  await addPhotos('#photo-input', photo1);
   await page.evaluate(() => { document.getElementById('bill_date').removeAttribute('max'); });
   await page.fill('#bill_date', '2999-01-01');
   await page.click('#save-btn');
@@ -107,15 +145,55 @@ test('server-side errors come back as a message and keep the chosen photos', { s
   assert.ok(await page.isEnabled('#save-btn'));
 });
 
-test('lost connection shows a retry message', { skip: skip() }, async () => {
-  await page.goto(`${srv.url}/add`);
-  await page.fill('#reg', 'KA01XY1234');
-  await page.setInputFiles('#photo-input', photo1);
+test('no internet: the bill is kept on the phone and uploads by itself later', { skip: skip() }, async () => {
+  const count = () => db().prepare("SELECT COUNT(*) AS n FROM bills WHERE reg_no = 'GJ05QW4321'").get().n;
+  await freshAdd();
+  await page.fill('#reg', 'GJ05QW4321');
+  await addPhotos('#photo-input', [photo1, photo2]);
   await page.route('**/bills', (route) => route.abort('internetdisconnected'));
   await page.click('#save-btn');
-  await page.waitForFunction(() => !document.getElementById('form-error').hidden);
-  assert.match(await page.textContent('#form-error'), /Check internet/);
+  await page.waitForSelector('#draft-note.outbox:not([hidden])');
+  assert.match(await page.textContent('#draft-note'), /kept on this phone/);
+  assert.equal(await page.locator('.preview').count(), 0, 'form is cleared for the next bill');
+  assert.equal(await page.inputValue('#reg'), '');
+  assert.equal(await page.evaluate(async () => (await window.SMStore.listOutbox()).length), 1);
+  assert.equal(count(), 0);
+
   await page.unroute('**/bills');
+  await page.goto(`${srv.url}/search`); // any page uploads waiting bills
+  await page.waitForFunction(() => /uploaded/.test(document.getElementById('outbox').textContent));
+  assert.equal(count(), 1);
+  assert.equal(db().prepare("SELECT COUNT(*) AS n FROM photos p JOIN bills b ON b.id = p.bill_id WHERE b.reg_no = 'GJ05QW4321'").get().n, 2);
+  assert.equal(await page.evaluate(async () => (await window.SMStore.listOutbox()).length), 0);
+});
+
+test('a queued bill the server refuses is reported once and does not block the others', { skip: skip() }, async () => {
+  await freshAdd();
+  await page.evaluate(async () => {
+    const page = { photo: new Blob(['not a photo'], { type: 'text/plain' }), thumb: null, name: 'x.txt' };
+    await window.SMStore.addOutbox({ clientId: 'refused-0001', reg: 'RJ14AA0001', billDate: '', pages: [page] });
+  });
+  await page.goto(`${srv.url}/search`);
+  await page.waitForSelector('.outbox-failed');
+  assert.match(await page.textContent('.outbox-failed'), /RJ14AA0001 could not be uploaded/);
+  await page.click('#outbox button');
+  await page.waitForSelector('#outbox', { state: 'hidden' });
+  assert.equal(await page.evaluate(async () => (await window.SMStore.listOutbox()).length), 0);
+});
+
+test('"Add bill for" a car is not replaced by an unsaved draft for another car', { skip: skip() }, async () => {
+  await freshAdd();
+  await page.fill('#reg', 'TN09ZZ0009');
+  await addPhotos('#photo-input', photo1);
+  await page.waitForTimeout(500);
+  await page.goto(`${srv.url}/add?reg=MH12AB1234`);
+  await page.waitForTimeout(300);
+  assert.equal(await page.inputValue('#reg'), 'MH12AB1234');
+  assert.equal(await page.locator('.preview').count(), 0);
+  assert.ok(await page.isHidden('#draft-note'));
+  await page.goto(`${srv.url}/add`); // without a car number the draft comes back
+  await page.waitForSelector('#draft-note:not([hidden])');
+  assert.equal(await page.inputValue('#reg'), 'TN09ZZ0009');
 });
 
 test('viewer: next/previous by swipe and keys, close returns to the bill', { skip: skip() }, async () => {

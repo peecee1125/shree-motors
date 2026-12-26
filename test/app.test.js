@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../src/config.js';
 import { createApp } from '../src/app.js';
+import { isValidReg } from '../src/reg.js';
 
 const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64');
 let dir, config, app, server, base, cookie;
@@ -96,7 +97,7 @@ test('search by full number or last 4 characters', async () => {
   assert.match(await (await req('/search?q=0000')).text(), /No bills found/);
 
   const car = await (await req('/cars/KA01XY1234')).text();
-  assert.match(car, /Bill date: 15\/03\/2024/);
+  assert.match(car, /aria-label="KA 01 XY 1234, Bill date 15\/03\/2024"[^]*<strong class="reg">15\/03\/2024<\/strong>/);
 });
 
 test('correct the car number, then delete the bill', async () => {
@@ -246,9 +247,17 @@ test('security headers are set', async () => {
   assert.equal(res.headers.get('x-powered-by'), null);
 });
 
+test('sign out asks first: the confirm page does not sign out', async () => {
+  const page = await req('/logout');
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /<form method="post" action="\/logout"/);
+  assert.equal(page.headers.get('set-cookie'), null);
+  assert.equal((await req('/')).status, 200);
+});
+
 test('signing out ends the session cookie', async () => {
   const res = await req('/logout', { method: 'POST' });
-  assert.equal(res.headers.get('location'), '/login');
+  assert.equal(res.headers.get('location'), '/login?msg=signed_out');
   assert.match(res.headers.get('set-cookie'), /sm_session=;.*Max-Age=0/);
 });
 
@@ -258,7 +267,24 @@ test('Add Bill pre-fills the car number and passes strings to the page script', 
   const strings = JSON.parse(page.match(/<script id="i18n" type="application\/json">(.*?)<\/script>/s)[1]);
   assert.equal(strings.pageN, 'Page {n}');
   assert.equal(strings.maxPhotos, 10);
-  assert.ok(strings.err_timeout && strings.dupQuestion);
+  assert.ok(strings.err_reg && strings.savedOffline);
+  // The phone checks car numbers with exactly the server's rule.
+  const rules = strings.regRules.map((r) => new RegExp(r));
+  for (const reg of ['MH12AB1234', '22BH1234AA', 'MHABCD', '12345', 'MH1']) {
+    assert.equal(rules.every((r) => r.test(reg)), isValidReg(reg), reg);
+  }
+});
+
+test('the same upload sent twice (a retry) is saved only once', async () => {
+  const send = () => addBill('UP16CD0001', { photos: 2, extra: (fd) => fd.append('client_id', 'retry-test-0001') });
+  const first = billId(await send());
+  const files = () => fs.readdirSync(config.photosDir, { recursive: true }).length;
+  const before = files();
+  assert.equal(billId(await send()), first);
+  await new Promise((r) => setTimeout(r, 100)); // leftover uploads are removed in the background
+  assert.equal(files(), before, 'photos from the repeat are not kept');
+  const n = app.db.prepare("SELECT COUNT(*) AS n FROM bills WHERE reg_no = 'UP16CD0001'").get().n;
+  assert.equal(n, 1);
 });
 
 test('edit page shows the current number', async () => {
