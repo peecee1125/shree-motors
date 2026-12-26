@@ -5,8 +5,9 @@ const STRINGS = {
   carNumber: ['Car number', 'गाड़ी नंबर'],
   carNumberHint: ['Example: MH12AB1234', 'उदाहरण: MH12AB1234'],
   billPhotos: ['Bill photos', 'बिल की फ़ोटो'],
-  addPhoto: ['Add photo', 'फ़ोटो जोड़ें'],
-  addAnotherPage: ['Add another page', 'एक और पेज जोड़ें'],
+  takePhoto: ['Take photo', 'फ़ोटो खींचें'],
+  takeNextPhoto: ['Next page', 'अगला पेज'],
+  chooseGallery: ['From gallery', 'गैलरी से'],
   photoHelp: ['Take a photo or choose from gallery. Add one photo per page.', 'फ़ोटो खींचें या गैलरी से चुनें। हर पेज की एक फ़ोटो।'],
   remove: ['Remove', 'हटाएँ'],
   pageN: ['Page {n}', 'पेज {n}'],
@@ -94,7 +95,7 @@ export const hasKey = (key) => Object.hasOwn(STRINGS, key);
 // Strings the browser script needs, embedded into the Add Bill page.
 export function clientStrings(t) {
   return Object.fromEntries(
-    ['remove', 'pageN', 'addPhoto', 'addAnotherPage', 'saving', 'saveBill', 'err_photo', 'err_reg', 'err_network', 'err_photo_count', 'err_photo_type', 'err_photo_size', 'err_date',
+    ['remove', 'pageN', 'takePhoto', 'takeNextPhoto', 'saving', 'saveBill', 'err_photo', 'err_reg', 'err_network', 'err_photo_count', 'err_photo_type', 'err_photo_size', 'err_date',
       'err_timeout', 'dupQuestion', 'dupExplain', 'saveAnyway', 'cancel']
       .map((k) => [k, t(k, { n: '{n}' })])
   );

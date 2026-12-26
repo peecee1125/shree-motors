@@ -109,8 +109,12 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
   <label>${esc(t('billPhotos'))}</label>
   <p class="help">${esc(t('photoHelp'))}</p>
   <div id="previews" class="previews"></div>
-  <label class="btn secondary file-btn" for="photo-input"><span id="add-photo-text">${esc(t('addPhoto'))}</span></label>
-  <input id="photo-input" name="photos" type="file" accept="image/*" multiple class="visually-hidden">
+  <div class="photo-btns">
+    <label class="btn secondary file-btn" for="camera-input"><span class="icon" aria-hidden="true">📷</span><span id="camera-text">${esc(t('takePhoto'))}</span></label>
+    <input id="camera-input" type="file" accept="image/*" capture="environment" class="visually-hidden">
+    <label class="btn secondary file-btn" for="photo-input"><span class="icon" aria-hidden="true">🖼️</span><span id="gallery-text">${esc(t('chooseGallery'))}</span></label>
+    <input id="photo-input" type="file" accept="image/*" multiple class="visually-hidden">
+  </div>
 
   <label for="bill_date">${esc(t('billDateOptional'))}</label>
   <input id="bill_date" name="bill_date" type="date" value="${esc(billDate)}" max="${esc(today)}">

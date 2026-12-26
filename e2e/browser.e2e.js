@@ -33,8 +33,10 @@ test('add a two-page bill: pages listed, shrunk, thumbnails made, bill saved', {
   await page.fill('#reg', 'mh12ab1234');
   assert.equal(await page.inputValue('#reg'), 'MH12AB1234');
 
-  await page.setInputFiles('#photo-input', photo1);
-  assert.equal(await page.textContent('#add-photo-text'), 'Add another page');
+  assert.equal(await page.getAttribute('#camera-input', 'capture'), 'environment');
+  assert.equal(await page.textContent('#camera-text'), 'Take photo');
+  await page.setInputFiles('#camera-input', photo1);
+  assert.equal(await page.textContent('#camera-text'), 'Next page');
   await page.setInputFiles('#photo-input', photo2);
   assert.deepEqual(await page.locator('.preview span').allTextContents(), ['Page 1', 'Page 2']);
 

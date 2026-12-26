@@ -3,9 +3,9 @@
 (() => {
   const S = JSON.parse(document.getElementById('i18n').textContent);
   const form = document.getElementById('add-form');
-  const input = document.getElementById('photo-input');
+  const inputs = [document.getElementById('camera-input'), document.getElementById('photo-input')];
   const previews = document.getElementById('previews');
-  const addText = document.getElementById('add-photo-text');
+  const cameraText = document.getElementById('camera-text');
   const errorBox = document.getElementById('form-error');
   const saveBtn = document.getElementById('save-btn');
   const progress = document.getElementById('progress');
@@ -42,21 +42,23 @@
       row.append(img, label, btn);
       return row;
     }));
-    addText.textContent = files.length ? S.addAnotherPage : S.addPhoto;
+    cameraText.textContent = files.length ? S.takeNextPhoto : S.takePhoto;
   }
 
-  input.addEventListener('change', () => {
-    for (const file of input.files) {
-      if (files.length >= S.maxPhotos) {
-        showError(S.err_photo_count);
-        break;
+  for (const input of inputs) {
+    input.addEventListener('change', () => {
+      for (const file of input.files) {
+        if (files.length >= S.maxPhotos) {
+          showError(S.err_photo_count);
+          break;
+        }
+        files.push({ file, url: URL.createObjectURL(file) });
       }
-      files.push({ file, url: URL.createObjectURL(file) });
-    }
-    input.value = '';
-    if (files.length) showError('');
-    render();
-  });
+      input.value = '';
+      if (files.length) showError('');
+      render();
+    });
+  }
 
   regInput.addEventListener('input', () => {
     const pos = regInput.selectionStart;
