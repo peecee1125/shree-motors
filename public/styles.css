@@ -89,7 +89,7 @@ label.check input { width: 28px; height: 28px; }
 .link-btn { background: none; border: none; color: var(--muted); text-decoration: underline; font-size: 1rem; padding: 16px; }
 .photo-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 4px 0 12px; }
 .file-btn { flex-direction: column; gap: 4px; min-height: 110px; padding: 12px 8px; text-align: center; line-height: 1.2; }
-.file-btn .icon { font-size: 2.2rem; line-height: 1; }
+.file-btn .icon { width: 40px; height: 40px; flex: none; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
 
 .notice { padding: 14px 16px; border-radius: 12px; background: #e8eefc; font-weight: 600; }

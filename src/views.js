@@ -110,9 +110,9 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
   <p class="help">${esc(t('photoHelp'))}</p>
   <div id="previews" class="previews"></div>
   <div class="photo-btns">
-    <label class="btn secondary file-btn" for="camera-input"><span class="icon" aria-hidden="true">📷</span><span id="camera-text">${esc(t('takePhoto'))}</span></label>
+    <label class="btn secondary file-btn" for="camera-input"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.6l1.6-2.2h6.6L16.9 7h2.6A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.6"/></svg><span id="camera-text">${esc(t('takePhoto'))}</span></label>
     <input id="camera-input" type="file" accept="image/*" capture="environment" class="visually-hidden">
-    <label class="btn secondary file-btn" for="photo-input"><span class="icon" aria-hidden="true">🖼️</span><span id="gallery-text">${esc(t('chooseGallery'))}</span></label>
+    <label class="btn secondary file-btn" for="photo-input"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.8"/><path d="m21 15.5-5-5L5 20"/></svg><span id="gallery-text">${esc(t('chooseGallery'))}</span></label>
     <input id="photo-input" type="file" accept="image/*" multiple class="visually-hidden">
   </div>
 
