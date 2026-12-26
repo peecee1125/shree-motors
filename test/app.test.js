@@ -91,7 +91,7 @@ test('search by full number or last 4 characters', async () => {
   assert.match(await (await req('/search?q=0000')).text(), /No bills found/);
 
   const car = await (await req('/cars/KA01XY1234')).text();
-  assert.match(car, /Bill date: 15 Mar 2024/);
+  assert.match(car, /Bill date: 15\/03\/2024/);
 });
 
 test('correct the car number, then delete the bill', async () => {

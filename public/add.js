@@ -33,7 +33,8 @@
       label.textContent = S.pageN.replace('{n}', i + 1);
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.textContent = S.remove;
+      btn.textContent = '✕';
+      btn.setAttribute('aria-label', `${S.remove} ${label.textContent}`);
       btn.onclick = () => {
         URL.revokeObjectURL(f.url);
         files.splice(i, 1);
@@ -44,6 +45,19 @@
     }));
     cameraText.textContent = files.length ? S.takeNextPhoto : S.takePhoto;
   }
+
+  const dateInput = form.bill_date;
+  const dateText = document.getElementById('bill_date_text');
+  const showDate = () => {
+    const v = dateInput.value;
+    dateText.textContent = v ? v.split('-').reverse().join('/') : S.datePlaceholder;
+    dateText.classList.toggle('empty', !v);
+  };
+  dateInput.addEventListener('change', showDate);
+  dateInput.addEventListener('input', showDate);
+  dateInput.addEventListener('click', () => {
+    try { dateInput.showPicker(); } catch { /* not supported: the tap opens it anyway */ }
+  });
 
   for (const input of inputs) {
     input.addEventListener('change', () => {

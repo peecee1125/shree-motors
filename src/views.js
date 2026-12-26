@@ -4,15 +4,15 @@ import { clientStrings } from './i18n.js';
 export const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-function fmtDate(isoDate, timeZone) {
+// Indian style dd/mm/yyyy, from "YYYY-MM-DD" or a full timestamp.
+export function fmtDate(isoDate, timeZone) {
   if (!isoDate) return '';
-  const d = isoDate.length === 10 ? new Date(`${isoDate}T12:00:00Z`) : new Date(isoDate);
-  return new Intl.DateTimeFormat('en-IN', {
-    day: '2-digit', month: 'short', year: 'numeric', timeZone: isoDate.length === 10 ? 'UTC' : timeZone,
-  }).format(d);
+  if (isoDate.length === 10) return isoDate.split('-').reverse().join('/');
+  return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone })
+    .format(new Date(isoDate));
 }
 
-// "2026-12-27 02:06" (already workshop time) -> "27 Dec 2026, 2:06 am"
+// "2026-12-27 02:06" (already workshop time) -> "27/12/2026, 2:06 am"
 function fmtTaken(takenAt) {
   const [d, time] = takenAt.split(' ');
   const [h, m] = time.split(':').map(Number);
@@ -22,7 +22,7 @@ function fmtTaken(takenAt) {
 export function createViews({ timeZone }) {
   const dateOf = (bill) => fmtDate(bill.bill_date || bill.upload_date || bill.created_at, timeZone);
 
-  function layout(ctx, { title, body, back, showNav = true, bare = false, bodyClass = '' }) {
+  function layout(ctx, { title, body, back, showNav = true, bare = false, bodyClass = '', titleInHeader = false }) {
     const { t, lang, path, msg, error } = ctx;
     return `<!doctype html>
 <html lang="${lang}">
@@ -37,15 +37,16 @@ export function createViews({ timeZone }) {
 <link rel="stylesheet" href="/static/styles.css">
 <title>${esc(title ? `${title} · ${t('appName')}` : t('appName'))}</title>
 </head>
-<body${bodyClass ? ` class="${bodyClass}"` : ''}>
+<body${bodyClass || (showNav && !bare) ? ` class="${[bodyClass, showNav && !bare ? 'has-nav' : ''].filter(Boolean).join(' ')}"` : ''}>
 ${bare ? body : `<header class="top">
   ${back ? `<a class="top-back" href="${esc(back)}">‹ ${esc(t('back'))}</a>` : `<span class="brand">${esc(t('appName'))}</span>`}
+  ${titleInHeader && title ? `<h1 class="top-title">${esc(title)}</h1>` : ''}
   <a class="top-lang" href="/lang/${lang === 'hi' ? 'en' : 'hi'}?next=${encodeURIComponent(path)}">${esc(t('otherLang'))}</a>
 </header>
 <main>
 ${msg ? `<p class="notice ok" role="status">${esc(t(`msg_${msg}`))}</p>` : ''}
 ${error ? `<p class="notice err" role="alert">${esc(t(`err_${error}`))}</p>` : ''}
-${title ? `<h1>${esc(title)}</h1>` : ''}
+${title && !titleInHeader ? `<h1>${esc(title)}</h1>` : ''}
 ${body}
 </main>
 ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add">${esc(t('addBill'))}</a><a href="/search">${esc(t('findBills'))}</a></nav>` : ''}`}
@@ -100,14 +101,14 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
       return layout(ctx, {
         title: t('addBill'),
         back: '/',
+        showNav: false,
+        titleInHeader: true,
         body: `<form id="add-form" method="post" action="/bills" enctype="multipart/form-data" class="stack" novalidate>
   <label for="reg">${esc(t('carNumber'))}</label>
   <input id="reg" name="reg" value="${esc(reg)}" required autocomplete="off" autocapitalize="characters"
-    autocorrect="off" spellcheck="false" maxlength="16" class="reg-input">
-  <p class="help">${esc(t('carNumberHint'))}</p>
+    autocorrect="off" spellcheck="false" maxlength="16" class="reg-input" placeholder="${esc(t('carNumberHint'))}">
 
   <label>${esc(t('billPhotos'))}</label>
-  <p class="help">${esc(t('photoHelp'))}</p>
   <div id="previews" class="previews"></div>
   <div class="photo-btns">
     <label class="btn secondary file-btn" for="camera-input"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.6l1.6-2.2h6.6L16.9 7h2.6A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.6"/></svg><span id="camera-text">${esc(t('takePhoto'))}</span></label>
@@ -116,9 +117,12 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
     <input id="photo-input" type="file" accept="image/*" multiple class="visually-hidden">
   </div>
 
-  <label for="bill_date">${esc(t('billDateOptional'))}</label>
-  <input id="bill_date" name="bill_date" type="date" value="${esc(billDate)}" max="${esc(today)}">
-  <p class="help">${esc(t('billDateHelp'))}</p>
+  <label for="bill_date">${esc(t('billDateEmptyToday'))}</label>
+  <div class="date-field">
+    <span id="bill_date_text" class="date-text${billDate ? '' : ' empty'}">${esc(billDate ? fmtDate(billDate) : t('datePlaceholder'))}</span>
+    <svg class="date-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>
+    <input id="bill_date" name="bill_date" type="date" class="date-native" value="${esc(billDate)}" max="${esc(today)}">
+  </div>
 
   <p id="form-error" class="notice err" role="alert" hidden></p>
   <div id="dup-box" class="confirm-box" role="alertdialog" aria-labelledby="dup-q" hidden>

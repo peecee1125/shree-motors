@@ -16,7 +16,7 @@ Screenshots are at iPhone SE (2nd gen) resolution (750×1334). They are generate
 | One photo per page | Saved | Full-screen viewer |
 |:---:|:---:|:---:|
 | <img src="docs/screenshots/04-add-bill-with-photos.png" width="230"> | <img src="docs/screenshots/05-bill-saved.png" width="230"> | <img src="docs/screenshots/06-photo-viewer.png" width="230"> |
-| Two big buttons: **📷 Take photo** opens the camera, **🖼️ From gallery** picks one or more saved photos. Wrong page? **Remove**. | Clear confirmation, then the bill is shown. | Pinch to zoom, swipe or tap **Next ›** for the next page, big **✕ Close**. |
+| Two big buttons: **📷 Take photo** opens the camera, **🖼️ From gallery** picks one or more saved photos. Wrong page? Tap its red **✕**. | Clear confirmation, then the bill is shown. | Pinch to zoom, swipe or tap **Next ›** for the next page, big **✕ Close**. |
 
 | Find bills | Search by last 4 digits | A car's history |
 |:---:|:---:|:---:|

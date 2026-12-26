@@ -8,11 +8,10 @@ const STRINGS = {
   takePhoto: ['Take photo', 'फ़ोटो खींचें'],
   takeNextPhoto: ['Next page', 'अगला पेज'],
   chooseGallery: ['From gallery', 'गैलरी से'],
-  photoHelp: ['Take a photo or choose from gallery. Add one photo per page.', 'फ़ोटो खींचें या गैलरी से चुनें। हर पेज की एक फ़ोटो।'],
   remove: ['Remove', 'हटाएँ'],
   pageN: ['Page {n}', 'पेज {n}'],
-  billDateOptional: ['Bill date (optional)', 'बिल की तारीख (ज़रूरी नहीं)'],
-  billDateHelp: ['Leave empty to use today’s upload date.', 'खाली छोड़ें तो आज की तारीख लगेगी।'],
+  billDateEmptyToday: ['Bill date (empty = today)', 'बिल की तारीख (खाली = आज)'],
+  datePlaceholder: ['dd/mm/yyyy', 'दिन/महीना/साल'],
   saveBill: ['Save Bill', 'बिल सेव करें'],
   saving: ['Saving… please wait', 'सेव हो रहा है… रुकिए'],
   searchLabel: ['Car number or last 4 digits', 'गाड़ी नंबर या आख़िरी 4 अंक'],
@@ -96,7 +95,7 @@ export const hasKey = (key) => Object.hasOwn(STRINGS, key);
 export function clientStrings(t) {
   return Object.fromEntries(
     ['remove', 'pageN', 'takePhoto', 'takeNextPhoto', 'saving', 'saveBill', 'err_photo', 'err_reg', 'err_network', 'err_photo_count', 'err_photo_type', 'err_photo_size', 'err_date',
-      'err_timeout', 'dupQuestion', 'dupExplain', 'saveAnyway', 'cancel']
+      'err_timeout', 'datePlaceholder', 'dupQuestion', 'dupExplain', 'saveAnyway', 'cancel']
       .map((k) => [k, t(k, { n: '{n}' })])
   );
 }

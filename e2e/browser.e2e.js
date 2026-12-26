@@ -38,6 +38,11 @@ test('add a two-page bill: pages listed, shrunk, thumbnails made, bill saved', {
   await page.setInputFiles('#camera-input', photo1);
   assert.equal(await page.textContent('#camera-text'), 'Next page');
   await page.setInputFiles('#photo-input', photo2);
+  assert.equal(await page.textContent('#bill_date_text'), 'dd/mm/yyyy');
+  await page.fill('#bill_date', '2026-03-05');
+  assert.equal(await page.textContent('#bill_date_text'), '05/03/2026');
+  await page.fill('#bill_date', '');
+  assert.equal(await page.textContent('#bill_date_text'), 'dd/mm/yyyy');
   assert.deepEqual(await page.locator('.preview span').allTextContents(), ['Page 1', 'Page 2']);
 
   await page.click('#save-btn');
