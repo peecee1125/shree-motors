@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 
 const COOKIE = 'sm_session';
 const MAX_FAILURES = 10;
+// Across all addresses, so guessing from many IPs is also slowed down.
+const MAX_GLOBAL_FAILURES = 100;
 const LOCK_MS = 15 * 60 * 1000;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest();
@@ -20,6 +22,12 @@ export function createAuth(config) {
   const key = sha256(`${config.sessionSecret}:${config.password}`);
   const sign = (payload) => crypto.createHmac('sha256', key).update(payload).digest('base64url');
   const failures = new Map();
+  let global = { count: 0, first: Date.now() };
+
+  function prune(now = Date.now()) {
+    for (const [ip, f] of failures) if (now - f.first > LOCK_MS) failures.delete(ip);
+    if (now - global.first > LOCK_MS) global = { count: 0, first: now };
+  }
 
   function issueToken() {
     const exp = Date.now() + config.sessionDays * 86400000;
@@ -50,13 +58,8 @@ export function createAuth(config) {
     isLoggedIn: (req) => verifyToken(parseCookies(req.headers.cookie)[COOKIE]),
 
     isLockedOut(ip) {
-      const f = failures.get(ip);
-      if (!f) return false;
-      if (Date.now() - f.first > LOCK_MS) {
-        failures.delete(ip);
-        return false;
-      }
-      return f.count >= MAX_FAILURES;
+      prune();
+      return global.count >= MAX_GLOBAL_FAILURES || (failures.get(ip)?.count ?? 0) >= MAX_FAILURES;
     },
 
     checkPassword(ip, attempt) {
@@ -67,6 +70,7 @@ export function createAuth(config) {
         const f = failures.get(ip) || { count: 0, first: Date.now() };
         f.count += 1;
         failures.set(ip, f);
+        global.count += 1;
       }
       return ok;
     },

@@ -9,7 +9,11 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
     "dev": "node --env-file-if-exists=.env --watch src/server.js",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "test:e2e": "node --test --test-concurrency=1 e2e/*.e2e.js",
+    "test:all": "npm test && npm run test:e2e",
+    "screenshots": "node scripts/screenshots.js",
+    "backup": "node --env-file-if-exists=.env src/backup.js"
   },
   "type": "module",
   "dependencies": {
@@ -19,5 +23,8 @@
   "private": true,
   "engines": {
     "node": ">=22.13"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
   }
 }

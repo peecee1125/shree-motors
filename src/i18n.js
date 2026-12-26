@@ -43,9 +43,27 @@ const STRINGS = {
   signOut: ['Sign out', 'लॉग आउट'],
   otherLang: ['हिंदी', 'English'],
   notFound: ['Not found', 'नहीं मिला'],
+  close: ['✕ Close', '✕ बंद करें'],
+  prevPage: ['‹ Previous', '‹ पिछला'],
+  nextPage: ['Next ›', 'अगला ›'],
+  pageOf: ['Page {n} of {total}', 'पेज {n} / {total}'],
+  zoomHelp: ['Pinch with two fingers to zoom.', 'बड़ा करने के लिए दो उंगलियों से फैलाएँ।'],
+  dupQuestion: ['This car already has a bill for this date.', 'इस गाड़ी का इस तारीख का बिल पहले से है।'],
+  dupExplain: ['Save this one too?', 'क्या यह भी सेव करना है?'],
+  saveAnyway: ['Yes, save it', 'हाँ, सेव करें'],
+  backup: ['Backup', 'बैकअप'],
+  backupNow: ['Back up now', 'अभी बैकअप लें'],
+  backupHelp: ['A backup is made automatically every night. You can also make one now.', 'हर रात अपने आप बैकअप बनता है। आप अभी भी बना सकते हैं।'],
+  lastBackups: ['Latest backups', 'हाल के बैकअप'],
+  noBackups: ['No backups yet.', 'अभी कोई बैकअप नहीं है।'],
+  restoreHelp: ['To restore a backup, ask the person who set up the app.', 'बैकअप वापस लाने के लिए ऐप सेट करने वाले व्यक्ति से कहें।'],
+  backupKind_auto: ['Automatic', 'अपने आप'],
+  backupKind_manual: ['Manual', 'हाथ से'],
+  'backupKind_before-restore': ['Before restore', 'रिस्टोर से पहले'],
   msg_saved: ['Bill saved ✔', 'बिल सेव हो गया ✔'],
   msg_updated: ['Car number changed ✔', 'गाड़ी नंबर बदल गया ✔'],
   msg_deleted: ['Bill deleted', 'बिल हटा दिया गया'],
+  msg_backup_done: ['Backup done ✔', 'बैकअप हो गया ✔'],
   err_password: ['Wrong password. Try again.', 'गलत पासवर्ड। फिर से कोशिश करें।'],
   err_locked: ['Too many tries. Wait 15 minutes.', 'बहुत ज़्यादा कोशिशें। 15 मिनट रुकें।'],
   err_reg: ['Please type a correct car number.', 'सही गाड़ी नंबर लिखें।'],
@@ -55,6 +73,8 @@ const STRINGS = {
   err_photo_count: ['Too many photos for one bill.', 'एक बिल के लिए बहुत ज़्यादा फ़ोटो।'],
   err_date: ['Bill date is not correct.', 'बिल की तारीख सही नहीं है।'],
   err_short: ['Type at least 4 letters or digits.', 'कम से कम 4 अक्षर या अंक लिखें।'],
+  err_timeout: ['Upload is taking too long. Check internet and press Save again.', 'अपलोड में बहुत समय लग रहा है। इंटरनेट देखें और फिर से सेव दबाएँ।'],
+  err_backup: ['Backup failed. Please tell the person who set up the app.', 'बैकअप नहीं हुआ। ऐप सेट करने वाले व्यक्ति को बताएँ।'],
   err_network: ['Could not save. Check internet and try again.', 'सेव नहीं हुआ। इंटरनेट देखें और फिर से कोशिश करें।'],
 };
 
@@ -74,7 +94,8 @@ export const hasKey = (key) => Object.hasOwn(STRINGS, key);
 // Strings the browser script needs, embedded into the Add Bill page.
 export function clientStrings(t) {
   return Object.fromEntries(
-    ['remove', 'pageN', 'addPhoto', 'addAnotherPage', 'saving', 'saveBill', 'err_photo', 'err_reg', 'err_network', 'err_photo_count', 'err_photo_type', 'err_photo_size', 'err_date']
+    ['remove', 'pageN', 'addPhoto', 'addAnotherPage', 'saving', 'saveBill', 'err_photo', 'err_reg', 'err_network', 'err_photo_count', 'err_photo_type', 'err_photo_size', 'err_date',
+      'err_timeout', 'dupQuestion', 'dupExplain', 'saveAnyway', 'cancel']
       .map((k) => [k, t(k, { n: '{n}' })])
   );
 }

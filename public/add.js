@@ -10,7 +10,10 @@
   const saveBtn = document.getElementById('save-btn');
   const progress = document.getElementById('progress');
   const regInput = document.getElementById('reg');
+  const dupBox = document.getElementById('dup-box');
   const MAX_SIDE = 2200;
+  const THUMB_SIDE = 320;
+  const IDLE_TIMEOUT_MS = 45000;
   const files = [];
 
   const showError = (msg) => {
@@ -61,72 +64,126 @@
     regInput.setSelectionRange(pos, pos);
   });
 
-  // Phone photos are often 3-5 MB; a ~2000px JPEG keeps bills readable and uploads fast.
-  function shrink(file) {
+  const loadImage = (file) => new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+    img.src = url;
+  });
+
+  const toJpeg = (img, maxSide, quality) => new Promise((resolve) => {
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.naturalWidth * scale);
+    canvas.height = Math.round(img.naturalHeight * scale);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob(resolve, 'image/jpeg', quality);
+  });
+
+  // Phone photos are often 3-5 MB; a ~2200px JPEG keeps bills readable and uploads fast.
+  // Also makes a small thumbnail for lists.
+  async function prepare(file) {
+    const img = await loadImage(file);
+    if (!img) return { photo: file, thumb: null };
+    const big = Math.max(img.naturalWidth, img.naturalHeight) > MAX_SIDE;
+    const keep = !big && file.type === 'image/jpeg' && file.size < 1.5e6;
+    const shrunk = keep ? null : await toJpeg(img, MAX_SIDE, 0.85);
+    const thumb = await toJpeg(img, THUMB_SIDE, 0.7);
+    return { photo: shrunk && shrunk.size < file.size ? shrunk : file, thumb };
+  }
+
+  const resetSave = () => {
+    saveBtn.disabled = false;
+    saveBtn.textContent = S.saveBill;
+    progress.hidden = true;
+  };
+  const fail = (msg) => {
+    resetSave();
+    showError(msg);
+  };
+
+  // Resolves true if the user wants to go ahead (or there's nothing to warn about).
+  async function confirmDuplicate(reg) {
+    try {
+      const qs = new URLSearchParams({ reg, date: form.bill_date.value });
+      const res = await fetch(`/api/same-day?${qs}`, { headers: { accept: 'application/json' } });
+      const { count } = await res.json();
+      if (!count) return true;
+    } catch {
+      return true;
+    }
+    dupBox.hidden = false;
+    saveBtn.hidden = true;
+    dupBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
     return new Promise((resolve) => {
-      const img = new Image();
-      const url = URL.createObjectURL(file);
-      img.onload = () => {
-        URL.revokeObjectURL(url);
-        const scale = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
-        if (scale === 1 && file.type === 'image/jpeg' && file.size < 1.5e6) return resolve(file);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.naturalWidth * scale);
-        canvas.height = Math.round(img.naturalHeight * scale);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob((blob) => resolve(blob && blob.size < file.size ? blob : file), 'image/jpeg', 0.85);
+      const done = (ok) => {
+        dupBox.hidden = true;
+        saveBtn.hidden = false;
+        resolve(ok);
       };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve(file);
-      };
-      img.src = url;
+      document.getElementById('dup-yes').onclick = () => done(true);
+      document.getElementById('dup-no').onclick = () => done(false);
     });
+  }
+
+  function upload(data) {
+    const xhr = new XMLHttpRequest();
+    let idleTimer;
+    // Fail if nothing has been sent for a while, instead of spinning forever on a weak signal.
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        xhr.abort();
+        fail(S.err_timeout);
+      }, IDLE_TIMEOUT_MS);
+    };
+    xhr.open('POST', form.action);
+    xhr.upload.onprogress = (ev) => {
+      armIdle();
+      if (ev.lengthComputable) progress.firstElementChild.style.width = `${(ev.loaded / ev.total) * 100}%`;
+    };
+    xhr.onload = () => {
+      clearTimeout(idleTimer);
+      // The server answers with a redirect: either to the saved bill or back to /add with an error.
+      const dest = new URL(xhr.responseURL || '/', location.href);
+      if (xhr.status === 401) return location.assign('/login');
+      if (xhr.status === 200 && dest.pathname.startsWith('/bills/')) return location.assign(dest);
+      if (xhr.status === 200 && dest.pathname === '/add') {
+        return fail(S[`err_${dest.searchParams.get('error')}`] || S.err_network);
+      }
+      fail(S.err_network);
+    };
+    xhr.onerror = () => {
+      clearTimeout(idleTimer);
+      fail(S.err_network);
+    };
+    armIdle();
+    xhr.send(data);
   }
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (saveBtn.disabled) return;
     showError('');
     const reg = regInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (reg.length < 5) return showError(S.err_reg);
     if (!files.length) return showError(S.err_photo);
 
     saveBtn.disabled = true;
+    if (!(await confirmDuplicate(reg))) return resetSave();
     saveBtn.textContent = S.saving;
     progress.hidden = false;
+    progress.firstElementChild.style.width = '0';
 
     const data = new FormData();
     data.append('reg', regInput.value);
     data.append('bill_date', form.bill_date.value);
     for (const [i, f] of files.entries()) {
-      const blob = await shrink(f.file);
-      const name = blob === f.file ? f.file.name : `page-${i + 1}.jpg`;
-      data.append('photos', blob, name);
+      const { photo, thumb } = await prepare(f.file);
+      data.append('photos', photo, photo === f.file ? f.file.name : `page-${i + 1}.jpg`);
+      if (thumb) data.append('thumbs', thumb, `thumb-${i}.jpg`);
     }
-
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', form.action);
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) progress.firstElementChild.style.width = `${(ev.loaded / ev.total) * 100}%`;
-    };
-    const fail = (msg) => {
-      saveBtn.disabled = false;
-      saveBtn.textContent = S.saveBill;
-      progress.hidden = true;
-      showError(msg);
-    };
-    xhr.onload = () => {
-      // The server answers with a redirect: either to the saved bill or back to /add with an error.
-      const dest = new URL(xhr.responseURL || '/', location.href);
-      if (xhr.status === 200 && dest.pathname.startsWith('/bills/')) return location.assign(dest);
-      if (xhr.status === 200 && dest.pathname === '/add') {
-        const error = dest.searchParams.get('error');
-        return fail(S[`err_${error}`] || S.err_network);
-      }
-      if (xhr.status === 401) return location.assign('/login');
-      fail(S.err_network);
-    };
-    xhr.onerror = () => fail(S.err_network);
-    xhr.send(data);
+    upload(data);
   });
 })();

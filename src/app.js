@@ -8,6 +8,7 @@ import { createAuth, parseCookies } from './auth.js';
 import { translator, LANGS, hasKey } from './i18n.js';
 import { createViews } from './views.js';
 import { normalizeReg, isValidReg } from './reg.js';
+import { createBackup, listBackups } from './backup.js';
 
 const ALLOWED_TYPES = {
   'image/jpeg': '.jpg',
@@ -22,11 +23,13 @@ const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.starts
 const todayIn = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
 
 export function createApp(config) {
-  const db = openDb(config.dbFile);
+  const db = openDb(config.dbFile, { timeZone: config.timeZone });
   const repo = createRepo(db);
   const auth = createAuth(config);
   const views = createViews(config);
   const app = express();
+  const isValidBillDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d))
+    && d <= todayIn(config.timeZone) && d >= '1990-01-01';
 
   app.set('trust proxy', config.trustProxy);
   app.disable('x-powered-by');
@@ -63,7 +66,7 @@ export function createApp(config) {
     t: req.t,
     lang: req.lang,
     path: req.originalUrl,
-    msg: ['saved', 'updated', 'deleted'].includes(req.query.msg) ? req.query.msg : null,
+    msg: ['saved', 'updated', 'deleted', 'backup_done'].includes(req.query.msg) ? req.query.msg : null,
     error: hasKey(`err_${req.query.error}`) ? req.query.error : null,
     ...extra,
   });
@@ -108,6 +111,7 @@ export function createApp(config) {
     send(res, views.addBill(ctx(req), { reg, today: todayIn(config.timeZone), maxPhotos: config.maxPhotosPerBill }));
   });
 
+  const MAX_THUMB_BYTES = 512 * 1024;
   const upload = multer({
     storage: multer.diskStorage({
       destination: (req, file, cb) => {
@@ -115,23 +119,53 @@ export function createApp(config) {
         const dir = path.join(config.photosDir, month);
         fs.mkdir(dir, { recursive: true }, (err) => cb(err, dir));
       },
-      filename: (req, file, cb) => cb(null, crypto.randomUUID() + ALLOWED_TYPES[file.mimetype]),
+      filename: (req, file, cb) => {
+        const suffix = file.fieldname === 'thumbs' ? '-thumb' : '';
+        cb(null, crypto.randomUUID() + suffix + ALLOWED_TYPES[file.mimetype]);
+      },
     }),
-    limits: { fileSize: config.maxPhotoMb * 1024 * 1024, files: config.maxPhotosPerBill, fields: 10 },
+    limits: { fileSize: config.maxPhotoMb * 1024 * 1024, files: config.maxPhotosPerBill * 2, fields: 10 },
     fileFilter: (req, file, cb) => {
-      if (ALLOWED_TYPES[file.mimetype]) return cb(null, true);
+      const ok = file.fieldname === 'thumbs' ? file.mimetype === 'image/jpeg' : ALLOWED_TYPES[file.mimetype];
+      if (ok) return cb(null, true);
       cb(Object.assign(new Error('bad type'), { code: 'BAD_TYPE' }));
     },
-  }).array('photos', config.maxPhotosPerBill);
+  }).fields([
+    { name: 'photos', maxCount: config.maxPhotosPerBill },
+    { name: 'thumbs', maxCount: config.maxPhotosPerBill },
+  ]);
+
+  // The phone sends a small "thumb-<n>.jpg" for each photo; pair them up by n and drop anything unusable.
+  function pairThumbs(photos, thumbs) {
+    const byIndex = new Map();
+    for (const t of thumbs) {
+      const m = /^thumb-(\d+)\.jpg$/.exec(t.originalname);
+      if (m && t.size <= MAX_THUMB_BYTES && !byIndex.has(Number(m[1]))) byIndex.set(Number(m[1]), t);
+    }
+    const used = new Set();
+    const paired = photos.map((f, i) => {
+      const t = byIndex.get(i);
+      if (t) used.add(t);
+      return {
+        filePath: path.relative(config.photosDir, f.path),
+        mimeType: f.mimetype,
+        size: f.size,
+        thumbPath: t ? path.relative(config.photosDir, t.path) : null,
+      };
+    });
+    return { paired, unused: thumbs.filter((t) => !used.has(t)) };
+  }
+
+  const removeFiles = (files) => files.forEach((f) => fs.rm(f.path, { force: true }, () => {}));
 
   app.post('/bills', (req, res) => {
     upload(req, res, (err) => {
-      const files = req.files || [];
-      const cleanup = () => files.forEach((f) => fs.rm(f.path, { force: true }, () => {}));
+      const photos = req.files?.photos || [];
+      const thumbs = req.files?.thumbs || [];
       const reg = normalizeReg(req.body?.reg);
       const billDate = String(req.body?.bill_date || '').trim();
       const fail = (code) => {
-        cleanup();
+        removeFiles([...photos, ...thumbs]);
         const qs = new URLSearchParams({ error: code, reg });
         res.redirect(303, `/add?${qs}`);
       };
@@ -144,18 +178,13 @@ export function createApp(config) {
         return fail('network');
       }
       if (!isValidReg(reg)) return fail('reg');
-      if (!files.length) return fail('photo');
-      if (billDate && (!/^\d{4}-\d{2}-\d{2}$/.test(billDate) || isNaN(Date.parse(billDate))
-        || billDate > todayIn(config.timeZone) || billDate < '1990-01-01')) {
-        return fail('date');
-      }
+      if (!photos.length) return fail('photo');
+      if (billDate && !isValidBillDate(billDate)) return fail('date');
 
       try {
-        const id = repo.createBill(reg, billDate || null, files.map((f) => ({
-          filePath: path.relative(config.photosDir, f.path),
-          mimeType: f.mimetype,
-          size: f.size,
-        })));
+        const { paired, unused } = pairThumbs(photos, thumbs);
+        const id = repo.createBill(reg, billDate || null, todayIn(config.timeZone), paired);
+        removeFiles(unused);
         res.redirect(303, `/bills/${id}?msg=saved`);
       } catch (e) {
         console.error('Saving bill failed', e);
@@ -164,12 +193,22 @@ export function createApp(config) {
     });
   });
 
+  // Lets the Add Bill page warn before saving a second bill for the same car on the same day.
+  app.get('/api/same-day', (req, res) => {
+    const reg = normalizeReg(req.query.reg);
+    const date = String(req.query.date || '') || todayIn(config.timeZone);
+    if (!isValidReg(reg) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ count: 0 });
+    res.set('Cache-Control', 'no-store').json({ count: repo.countSameDay(reg, date) });
+  });
+
   app.get('/search', (req, res) => {
     const q = normalizeReg(req.query.q);
     if (!q) return send(res, views.search(ctx(req), { q, recent: repo.recentBills(10) }));
     if (q.length < 4) return send(res, views.search(ctx(req, { error: 'short' }), { q }));
     const cars = repo.findCars(q);
-    if (cars.length === 1) return res.redirect(303, `/cars/${encodeURIComponent(cars[0].reg_no)}`);
+    // Go straight to the car when there's only one match, or when the full number was typed exactly.
+    const direct = cars.length === 1 ? cars[0] : cars.find((c) => c.reg_no === q);
+    if (direct) return res.redirect(303, `/cars/${encodeURIComponent(direct.reg_no)}`);
     send(res, views.search(ctx(req), { q, cars }));
   });
 
@@ -204,17 +243,40 @@ export function createApp(config) {
     res.redirect(303, remaining ? `/cars/${encodeURIComponent(req.bill.reg_no)}?msg=deleted` : '/search?msg=deleted');
   });
 
-  app.get('/photos/:id', (req, res) => {
+  app.get('/bills/:id/pages/:n', loadBill, (req, res) => {
+    const n = Number(req.params.n);
+    const photo = req.bill.photos.find((p) => p.position === n);
+    if (!photo) return send(res, views.notFound(ctx(req)), 404);
+    send(res, views.viewer(ctx(req), { bill: req.bill, photo }));
+  });
+
+  const sendPhoto = (thumb) => (req, res) => {
     const photo = /^\d+$/.test(req.params.id) && repo.getPhoto(Number(req.params.id));
     if (!photo) return res.status(404).send('Not found');
-    const file = path.resolve(config.photosDir, photo.file_path);
+    const useThumb = thumb && photo.thumb_path;
+    const file = path.resolve(config.photosDir, useThumb ? photo.thumb_path : photo.file_path);
     if (!file.startsWith(config.photosDir + path.sep)) return res.status(404).send('Not found');
-    res.set({ 'Content-Type': photo.mime_type, 'Cache-Control': 'private, max-age=86400' });
+    res.set({ 'Content-Type': useThumb ? 'image/jpeg' : photo.mime_type, 'Cache-Control': 'private, max-age=86400' });
     res.sendFile(file, (err) => err && !res.headersSent && res.status(404).send('Not found'));
+  };
+  app.get('/photos/:id', sendPhoto(false));
+  // Small version for lists; older bills without one fall back to the full photo.
+  app.get('/photos/:id/thumb', sendPhoto(true));
+
+  app.get('/backup', (req, res) => send(res, views.backup(ctx(req), { backups: listBackups(config).slice(0, 5) })));
+  app.post('/backup', (req, res) => {
+    try {
+      createBackup(config, { kind: 'manual', db });
+      res.redirect(303, '/backup?msg=backup_done');
+    } catch (e) {
+      console.error('Manual backup failed', e);
+      res.redirect(303, '/backup?error=backup');
+    }
   });
 
   app.use((req, res) => send(res, views.notFound(ctx(req)), 404));
 
+  app.db = db;
   app.close = () => db.close();
   return app;
 }

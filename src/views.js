@@ -1,4 +1,4 @@
-import { formatReg } from './reg.js';
+import { formatReg, isValidReg } from './reg.js';
 import { clientStrings } from './i18n.js';
 
 export const esc = (v) =>
@@ -12,10 +12,17 @@ function fmtDate(isoDate, timeZone) {
   }).format(d);
 }
 
-export function createViews({ timeZone }) {
-  const dateOf = (bill) => fmtDate(bill.bill_date || bill.created_at, timeZone);
+// "2026-12-27 02:06" (already workshop time) -> "27 Dec 2026, 2:06 am"
+function fmtTaken(takenAt) {
+  const [d, time] = takenAt.split(' ');
+  const [h, m] = time.split(':').map(Number);
+  return `${fmtDate(d, 'UTC')}, ${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
+}
 
-  function layout(ctx, { title, body, back, showNav = true }) {
+export function createViews({ timeZone }) {
+  const dateOf = (bill) => fmtDate(bill.bill_date || bill.upload_date || bill.created_at, timeZone);
+
+  function layout(ctx, { title, body, back, showNav = true, bare = false, bodyClass = '' }) {
     const { t, lang, path, msg, error } = ctx;
     return `<!doctype html>
 <html lang="${lang}">
@@ -30,8 +37,8 @@ export function createViews({ timeZone }) {
 <link rel="stylesheet" href="/static/styles.css">
 <title>${esc(title ? `${title} · ${t('appName')}` : t('appName'))}</title>
 </head>
-<body>
-<header class="top">
+<body${bodyClass ? ` class="${bodyClass}"` : ''}>
+${bare ? body : `<header class="top">
   ${back ? `<a class="top-back" href="${esc(back)}">‹ ${esc(t('back'))}</a>` : `<span class="brand">${esc(t('appName'))}</span>`}
   <a class="top-lang" href="/lang/${lang === 'hi' ? 'en' : 'hi'}?next=${encodeURIComponent(path)}">${esc(t('otherLang'))}</a>
 </header>
@@ -41,7 +48,7 @@ ${error ? `<p class="notice err" role="alert">${esc(t(`err_${error}`))}</p>` : '
 ${title ? `<h1>${esc(title)}</h1>` : ''}
 ${body}
 </main>
-${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add">${esc(t('addBill'))}</a><a href="/search">${esc(t('findBills'))}</a></nav>` : ''}
+${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add">${esc(t('addBill'))}</a><a href="/search">${esc(t('findBills'))}</a></nav>` : ''}`}
 </body>
 </html>`;
   }
@@ -49,7 +56,7 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
   function billCard(t, bill) {
     const label = bill.bill_date ? t('billDate') : t('uploadedOn');
     return `<a class="bill-card" href="/bills/${bill.id}">
-  ${bill.first_photo_id ? `<img src="/photos/${bill.first_photo_id}" alt="" loading="lazy">` : '<span class="no-img"></span>'}
+  ${bill.first_photo_id ? `<img src="/photos/${bill.first_photo_id}/thumb" alt="" loading="lazy">` : '<span class="no-img"></span>'}
   <span class="bill-info">
     <strong class="reg">${esc(formatReg(bill.reg_no))}</strong>
     <span>${esc(label)}: ${esc(dateOf(bill))}</span>
@@ -81,7 +88,10 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
   <a class="big-btn add" href="/add"><span class="icon" aria-hidden="true">📷</span>${esc(t('addBill'))}</a>
   <a class="big-btn find" href="/search"><span class="icon" aria-hidden="true">🔍</span>${esc(t('findBills'))}</a>
 </div>
-<form method="post" action="/logout" class="center"><button class="link-btn" type="submit">${esc(t('signOut'))}</button></form>`,
+<div class="home-links">
+  <a class="link-btn" href="/backup">${esc(t('backup'))}</a>
+  <form method="post" action="/logout"><button class="link-btn" type="submit">${esc(t('signOut'))}</button></form>
+</div>`,
       });
     },
 
@@ -107,6 +117,12 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
   <p class="help">${esc(t('billDateHelp'))}</p>
 
   <p id="form-error" class="notice err" role="alert" hidden></p>
+  <div id="dup-box" class="confirm-box" role="alertdialog" aria-labelledby="dup-q" hidden>
+    <p id="dup-q" class="lead">${esc(t('dupQuestion'))}</p>
+    <p>${esc(t('dupExplain'))}</p>
+    <button id="dup-yes" type="button" class="btn primary">${esc(t('saveAnyway'))}</button>
+    <button id="dup-no" type="button" class="btn secondary">${esc(t('cancel'))}</button>
+  </div>
   <button id="save-btn" type="submit" class="btn primary">${esc(t('saveBill'))}</button>
   <div id="progress" class="progress" hidden><div></div></div>
 </form>
@@ -127,7 +143,7 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
           .join('')}</div>`;
       } else if (cars) {
         results = `<p class="notice">${esc(t('noResults', { q: formatReg(q) }))}</p>
-${q.length > 4 ? `<a class="btn secondary" href="/add?reg=${encodeURIComponent(q)}">${esc(t('addBillFor', { reg: formatReg(q) }))}</a>` : ''}`;
+${isValidReg(q) ? `<a class="btn secondary" href="/add?reg=${encodeURIComponent(q)}">${esc(t('addBillFor', { reg: formatReg(q) }))}</a>` : ''}`;
       } else if (recent?.length) {
         results = `<h2>${esc(t('recentBills'))}</h2><div class="list">${recent.map((b) => billCard(t, b)).join('')}</div>`;
       }
@@ -165,7 +181,7 @@ ${results}`,
         body: `<p class="lead">${esc(dateLine)}</p>
 <p class="help">${esc(t('tapToZoom'))}</p>
 <div class="photos">${bill.photos
-          .map((p) => `<figure><a href="/photos/${p.id}" target="_blank" rel="noopener"><img src="/photos/${p.id}" alt="${esc(t('pageN', { n: p.position }))}"></a>
+          .map((p) => `<figure><a href="/bills/${bill.id}/pages/${p.position}"><img src="/photos/${p.id}" alt="${esc(t('pageN', { n: p.position }))}"></a>
 <figcaption>${esc(t('pageN', { n: p.position }))}</figcaption></figure>`)
           .join('')}</div>
 <a class="btn secondary" href="/cars/${encodeURIComponent(bill.reg_no)}">${esc(t('allBillsFor', { reg: formatReg(bill.reg_no) }))}</a>
@@ -201,6 +217,43 @@ ${results}`,
   <button type="submit" class="btn danger">${esc(t('yesDelete'))}</button>
   <a class="btn secondary" href="/bills/${bill.id}">${esc(t('cancel'))}</a>
 </form>`,
+      });
+    },
+
+    viewer(ctx, { bill, photo }) {
+      const { t } = ctx;
+      const total = bill.photos.length;
+      const n = photo.position;
+      const pageUrl = (i) => `/bills/${bill.id}/pages/${i}`;
+      return layout(ctx, {
+        title: formatReg(bill.reg_no),
+        bare: true,
+        bodyClass: 'viewer',
+        body: `<header class="viewer-top">
+  <span class="viewer-count">${esc(t('pageOf', { n, total }))}</span>
+  <a id="viewer-close" class="viewer-btn" href="/bills/${bill.id}">${esc(t('close'))}</a>
+</header>
+<p class="viewer-help">${esc(t('zoomHelp'))}</p>
+<div class="viewer-img"><img id="viewer-img" src="/photos/${photo.id}" alt="${esc(t('pageN', { n }))}"></div>
+${total > 1 ? `<nav class="viewer-nav">
+  ${n > 1 ? `<a id="viewer-prev" class="viewer-btn" href="${pageUrl(n - 1)}">${esc(t('prevPage'))}</a>` : '<span></span>'}
+  ${n < total ? `<a id="viewer-next" class="viewer-btn" href="${pageUrl(n + 1)}">${esc(t('nextPage'))}</a>` : '<span></span>'}
+</nav>` : ''}
+<script src="/static/viewer.js" defer></script>`,
+      });
+    },
+
+    backup(ctx, { backups }) {
+      const { t } = ctx;
+      const rows = backups.map((b) => `<li><strong>${esc(fmtTaken(b.takenAt))}</strong> <span class="muted">· ${esc(t(`backupKind_${b.kind}`))}</span></li>`).join('');
+      return layout(ctx, {
+        title: t('backup'),
+        back: '/',
+        body: `<p>${esc(t('backupHelp'))}</p>
+<form method="post" action="/backup" class="stack"><button type="submit" class="btn primary">${esc(t('backupNow'))}</button></form>
+<h2>${esc(t('lastBackups'))}</h2>
+${rows ? `<ul class="backup-list">${rows}</ul>` : `<p class="muted">${esc(t('noBackups'))}</p>`}
+<p class="help">${esc(t('restoreHelp'))}</p>`,
       });
     },
 
