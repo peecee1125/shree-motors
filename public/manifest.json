@@ -1,0 +1,9 @@
+{
+  "name": "Shree Motors",
+  "short_name": "Shree Motors",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f5f7",
+  "theme_color": "#0b3d91",
+  "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

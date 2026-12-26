@@ -1,0 +1,12 @@
+services:
+  shree-motors:
+    build: .
+    image: shree-motors:latest
+    container_name: shree-motors
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "3000:3000"
+    volumes:
+      # Change the left side to a folder on the NAS. It will hold the database and all bill photos.
+      - ./data:/data

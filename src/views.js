@@ -1,0 +1,211 @@
+import { formatReg } from './reg.js';
+import { clientStrings } from './i18n.js';
+
+export const esc = (v) =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+function fmtDate(isoDate, timeZone) {
+  if (!isoDate) return '';
+  const d = isoDate.length === 10 ? new Date(`${isoDate}T12:00:00Z`) : new Date(isoDate);
+  return new Intl.DateTimeFormat('en-IN', {
+    day: '2-digit', month: 'short', year: 'numeric', timeZone: isoDate.length === 10 ? 'UTC' : timeZone,
+  }).format(d);
+}
+
+export function createViews({ timeZone }) {
+  const dateOf = (bill) => fmtDate(bill.bill_date || bill.created_at, timeZone);
+
+  function layout(ctx, { title, body, back, showNav = true }) {
+    const { t, lang, path, msg, error } = ctx;
+    return `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3d91">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Shree Motors">
+<link rel="icon" href="/static/icon.svg">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="stylesheet" href="/static/styles.css">
+<title>${esc(title ? `${title} · ${t('appName')}` : t('appName'))}</title>
+</head>
+<body>
+<header class="top">
+  ${back ? `<a class="top-back" href="${esc(back)}">‹ ${esc(t('back'))}</a>` : `<span class="brand">${esc(t('appName'))}</span>`}
+  <a class="top-lang" href="/lang/${lang === 'hi' ? 'en' : 'hi'}?next=${encodeURIComponent(path)}">${esc(t('otherLang'))}</a>
+</header>
+<main>
+${msg ? `<p class="notice ok" role="status">${esc(t(`msg_${msg}`))}</p>` : ''}
+${error ? `<p class="notice err" role="alert">${esc(t(`err_${error}`))}</p>` : ''}
+${title ? `<h1>${esc(title)}</h1>` : ''}
+${body}
+</main>
+${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add">${esc(t('addBill'))}</a><a href="/search">${esc(t('findBills'))}</a></nav>` : ''}
+</body>
+</html>`;
+  }
+
+  function billCard(t, bill) {
+    const label = bill.bill_date ? t('billDate') : t('uploadedOn');
+    return `<a class="bill-card" href="/bills/${bill.id}">
+  ${bill.first_photo_id ? `<img src="/photos/${bill.first_photo_id}" alt="" loading="lazy">` : '<span class="no-img"></span>'}
+  <span class="bill-info">
+    <strong class="reg">${esc(formatReg(bill.reg_no))}</strong>
+    <span>${esc(label)}: ${esc(dateOf(bill))}</span>
+    <span class="muted">${esc(t('pagesCount', { n: bill.photo_count }))}</span>
+  </span>
+</a>`;
+  }
+
+  return {
+    login(ctx) {
+      return layout(ctx, {
+        showNav: false,
+        body: `<form method="post" action="/login" class="stack">
+  <h1 class="center">${esc(ctx.t('appName'))}</h1>
+  <label for="password">${esc(ctx.t('password'))}</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <label class="check"><input type="checkbox" id="show-password"> ${esc(ctx.t('showPassword'))}</label>
+  <button type="submit" class="btn primary">${esc(ctx.t('signIn'))}</button>
+</form>
+<script src="/static/login.js" defer></script>`,
+      });
+    },
+
+    home(ctx) {
+      const { t } = ctx;
+      return layout(ctx, {
+        showNav: false,
+        body: `<div class="home">
+  <a class="big-btn add" href="/add"><span class="icon" aria-hidden="true">📷</span>${esc(t('addBill'))}</a>
+  <a class="big-btn find" href="/search"><span class="icon" aria-hidden="true">🔍</span>${esc(t('findBills'))}</a>
+</div>
+<form method="post" action="/logout" class="center"><button class="link-btn" type="submit">${esc(t('signOut'))}</button></form>`,
+      });
+    },
+
+    addBill(ctx, { reg = '', billDate = '', today, maxPhotos }) {
+      const { t } = ctx;
+      return layout(ctx, {
+        title: t('addBill'),
+        back: '/',
+        body: `<form id="add-form" method="post" action="/bills" enctype="multipart/form-data" class="stack" novalidate>
+  <label for="reg">${esc(t('carNumber'))}</label>
+  <input id="reg" name="reg" value="${esc(reg)}" required autocomplete="off" autocapitalize="characters"
+    autocorrect="off" spellcheck="false" maxlength="16" class="reg-input">
+  <p class="help">${esc(t('carNumberHint'))}</p>
+
+  <label>${esc(t('billPhotos'))}</label>
+  <p class="help">${esc(t('photoHelp'))}</p>
+  <div id="previews" class="previews"></div>
+  <label class="btn secondary file-btn" for="photo-input"><span id="add-photo-text">${esc(t('addPhoto'))}</span></label>
+  <input id="photo-input" name="photos" type="file" accept="image/*" multiple class="visually-hidden">
+
+  <label for="bill_date">${esc(t('billDateOptional'))}</label>
+  <input id="bill_date" name="bill_date" type="date" value="${esc(billDate)}" max="${esc(today)}">
+  <p class="help">${esc(t('billDateHelp'))}</p>
+
+  <p id="form-error" class="notice err" role="alert" hidden></p>
+  <button id="save-btn" type="submit" class="btn primary">${esc(t('saveBill'))}</button>
+  <div id="progress" class="progress" hidden><div></div></div>
+</form>
+<script id="i18n" type="application/json">${JSON.stringify({ ...clientStrings(t), maxPhotos }).replace(/</g, '\\u003c')}</script>
+<script src="/static/add.js" defer></script>`,
+      });
+    },
+
+    search(ctx, { q, cars, recent }) {
+      const { t } = ctx;
+      let results = '';
+      if (cars?.length) {
+        results = `<h2>${esc(t('carsFound'))}</h2><div class="list">${cars
+          .map((c) => `<a class="car-row" href="/cars/${encodeURIComponent(c.reg_no)}">
+  <strong class="reg">${esc(formatReg(c.reg_no))}</strong>
+  <span>${esc(t('billsCount', { n: c.bill_count }))} · ${esc(t('lastBill', { d: fmtDate(c.last_date, timeZone) }))}</span>
+</a>`)
+          .join('')}</div>`;
+      } else if (cars) {
+        results = `<p class="notice">${esc(t('noResults', { q: formatReg(q) }))}</p>
+${q.length > 4 ? `<a class="btn secondary" href="/add?reg=${encodeURIComponent(q)}">${esc(t('addBillFor', { reg: formatReg(q) }))}</a>` : ''}`;
+      } else if (recent?.length) {
+        results = `<h2>${esc(t('recentBills'))}</h2><div class="list">${recent.map((b) => billCard(t, b)).join('')}</div>`;
+      }
+      return layout(ctx, {
+        title: t('findBills'),
+        back: '/',
+        body: `<form method="get" action="/search" class="stack">
+  <label for="q">${esc(t('searchLabel'))}</label>
+  <input id="q" name="q" value="${esc(q)}" autocomplete="off" autocapitalize="characters" autocorrect="off"
+    spellcheck="false" maxlength="16" class="reg-input" ${q ? '' : 'autofocus'}>
+  <button type="submit" class="btn primary">${esc(t('search'))}</button>
+</form>
+${results}`,
+      });
+    },
+
+    car(ctx, { reg, bills }) {
+      const { t } = ctx;
+      return layout(ctx, {
+        title: t('allBillsFor', { reg: formatReg(reg) }),
+        back: '/search',
+        body: `<div class="list">${bills.map((b) => billCard(t, b)).join('')}</div>
+<a class="btn secondary" href="/add?reg=${encodeURIComponent(reg)}">${esc(t('addBillFor', { reg: formatReg(reg) }))}</a>`,
+      });
+    },
+
+    bill(ctx, { bill }) {
+      const { t } = ctx;
+      const dateLine = bill.bill_date
+        ? `${t('billDate')}: ${dateOf(bill)}`
+        : `${t('uploadedOn')}: ${dateOf(bill)}`;
+      return layout(ctx, {
+        title: formatReg(bill.reg_no),
+        back: `/cars/${encodeURIComponent(bill.reg_no)}`,
+        body: `<p class="lead">${esc(dateLine)}</p>
+<p class="help">${esc(t('tapToZoom'))}</p>
+<div class="photos">${bill.photos
+          .map((p) => `<figure><a href="/photos/${p.id}" target="_blank" rel="noopener"><img src="/photos/${p.id}" alt="${esc(t('pageN', { n: p.position }))}"></a>
+<figcaption>${esc(t('pageN', { n: p.position }))}</figcaption></figure>`)
+          .join('')}</div>
+<a class="btn secondary" href="/cars/${encodeURIComponent(bill.reg_no)}">${esc(t('allBillsFor', { reg: formatReg(bill.reg_no) }))}</a>
+<a class="btn secondary" href="/bills/${bill.id}/edit">${esc(t('changeNumber'))}</a>
+<a class="btn danger-outline" href="/bills/${bill.id}/delete">${esc(t('deleteBill'))}</a>`,
+      });
+    },
+
+    editBill(ctx, { bill, reg }) {
+      const { t } = ctx;
+      return layout(ctx, {
+        title: t('changeNumber'),
+        back: `/bills/${bill.id}`,
+        body: `<form method="post" action="/bills/${bill.id}/edit" class="stack">
+  <label for="reg">${esc(t('newCarNumber'))}</label>
+  <input id="reg" name="reg" value="${esc(reg ?? bill.reg_no)}" required autocomplete="off" autocapitalize="characters"
+    autocorrect="off" spellcheck="false" maxlength="16" class="reg-input">
+  <p class="help">${esc(t('carNumberHint'))}</p>
+  <button type="submit" class="btn primary">${esc(t('saveChange'))}</button>
+  <a class="btn secondary" href="/bills/${bill.id}">${esc(t('cancel'))}</a>
+</form>`,
+      });
+    },
+
+    deleteBill(ctx, { bill }) {
+      const { t } = ctx;
+      return layout(ctx, {
+        title: t('deleteQuestion'),
+        back: `/bills/${bill.id}`,
+        body: `${billCard(t, bill)}
+<p class="lead">${esc(t('deleteExplain'))}</p>
+<form method="post" action="/bills/${bill.id}/delete" class="stack">
+  <button type="submit" class="btn danger">${esc(t('yesDelete'))}</button>
+  <a class="btn secondary" href="/bills/${bill.id}">${esc(t('cancel'))}</a>
+</form>`,
+      });
+    },
+
+    notFound(ctx) {
+      return layout(ctx, { title: ctx.t('notFound'), back: '/', body: '' });
+    },
+  };
+}
