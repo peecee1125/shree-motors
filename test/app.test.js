@@ -49,6 +49,11 @@ test('pages and photos require sign-in; wrong password is rejected', async () =>
   assert.equal(bad.headers.get('set-cookie'), null);
 });
 
+test('pages link versioned CSS so phones pick up app updates', async () => {
+  const html = await (await req('/login')).text();
+  assert.match(html, /href="\/static\/styles\.css\?v=[0-9a-z]+"/);
+});
+
 test('sign in, add a multi-page bill, and view it', async () => {
   const res = await req('/login', { method: 'POST', body: new URLSearchParams({ password: 'correct-horse' }) });
   assert.equal(res.status, 303);

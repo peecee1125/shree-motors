@@ -19,6 +19,19 @@ const ALLOWED_TYPES = {
 };
 const PUBLIC_DIR = path.join(import.meta.dirname, '..', 'public');
 
+// Adds ?v=<file version> to /static CSS/JS links so phones fetch updated files right away
+// instead of a copy cached before the app was updated.
+function versionAssets(html) {
+  return html.replace(/(["'])\/static\/([\w.-]+\.(?:css|js))\1/g, (m, q, file) => {
+    try {
+      const st = fs.statSync(path.join(PUBLIC_DIR, file));
+      return `${q}/static/${file}?v=${Math.round(st.mtimeMs).toString(36)}${st.size.toString(36)}${q}`;
+    } catch {
+      return m;
+    }
+  });
+}
+
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') ? n : '/');
 const todayIn = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
 
@@ -70,7 +83,8 @@ export function createApp(config) {
     error: hasKey(`err_${req.query.error}`) ? req.query.error : null,
     ...extra,
   });
-  const send = (res, html, status = 200) => res.status(status).set('Cache-Control', 'no-store').type('html').send(html);
+  const send = (res, html, status = 200) =>
+    res.status(status).set('Cache-Control', 'no-store').type('html').send(versionAssets(html));
 
   app.get('/lang/:lang', (req, res) => {
     const lang = LANGS.includes(req.params.lang) ? req.params.lang : config.defaultLang;
