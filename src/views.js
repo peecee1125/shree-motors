@@ -86,8 +86,8 @@ ${showNav ? `<nav class="bottom"><a href="/">${esc(t('home'))}</a><a href="/add"
       return layout(ctx, {
         showNav: false,
         body: `<div class="home">
-  <a class="big-btn add" href="/add"><span class="icon" aria-hidden="true">📷</span>${esc(t('addBill'))}</a>
-  <a class="big-btn find" href="/search"><span class="icon" aria-hidden="true">🔍</span>${esc(t('findBills'))}</a>
+  <a class="big-btn add" href="/add"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.6l1.6-2.2h6.6L16.9 7h2.6A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.6"/></svg>${esc(t('addBill'))}</a>
+  <a class="big-btn find" href="/search"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>${esc(t('findBills'))}</a>
 </div>
 <div class="home-links">
   <a class="link-btn" href="/backup">${esc(t('backup'))}</a>

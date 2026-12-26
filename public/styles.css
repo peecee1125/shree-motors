@@ -53,13 +53,13 @@ a { color: var(--blue); }
   font-weight: 700; font-size: 0.85rem; text-decoration: none; color: var(--blue);
 }
 
-.home { display: grid; gap: 20px; margin: 16px 0 32px; }
+.home { display: grid; gap: 16px; margin: 8px 0 16px; }
 .big-btn {
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  min-height: 190px; border-radius: 20px; color: #fff; text-decoration: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  min-height: 150px; border-radius: 20px; color: #fff; text-decoration: none;
   font-size: 1.6rem; font-weight: 800; box-shadow: 0 3px 8px rgba(0,0,0,.2);
 }
-.big-btn .icon { font-size: 3rem; margin-bottom: 8px; }
+.big-btn .icon { width: 48px; height: 48px; }
 .big-btn.add { background: var(--green); }
 .big-btn.find { background: var(--blue); }
 .big-btn:active { transform: scale(.98); }
