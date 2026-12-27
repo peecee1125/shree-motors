@@ -80,7 +80,8 @@ built on the NAS.
 2. Create the stack folder and copy in [docker-compose.yml](docker-compose.yml) and [.env.example](.env.example)
    (renamed to `.env`), e.g. with File Manager. Edit `.env`:
    - `APP_PASSWORD`: 12+ characters.
-   - `PUID` / `PGID`: the `uid` / `gid` from step 1.
+   - `PUID` / `PGID`: the `uid` / `gid` from step 1. If it shows `uid=0` (the admin account is root, common on
+     TerraMaster), leave these out: the app then runs as the normal user `1000`, and the admin can still open the files.
    - Everything else already defaults to the folders above and port `3200`.
 
 The data folders don't need to exist; the container creates them and gives them to `PUID:PGID` on first start.
