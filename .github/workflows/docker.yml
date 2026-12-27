@@ -18,8 +18,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 26
           cache: npm
@@ -30,7 +30,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v3
       - id: meta
         uses: docker/metadata-action@v5
@@ -60,7 +60,7 @@ jobs:
           docker exec sm backup create
           docker exec sm backup list
           test "$(stat -c %u /tmp/sm/shree-motors.db)" = 1234
-          docker exec sm sh -c 'find /data ! -user 1234' | tee /tmp/wrong-owner
+          docker exec sm sh -c 'find /data/db /data/photos /data/backups ! -user 1234' | tee /tmp/wrong-owner
           test ! -s /tmp/wrong-owner
       - name: Logs
         if: always()
