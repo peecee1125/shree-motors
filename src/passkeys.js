@@ -158,8 +158,8 @@ export function createPasskeyRoutes({ config, repo, auth, onRegistered = () => {
       label: pending.label,
       deviceId: req.deviceId ?? null,
     });
-    auth.login(req, res, { pk: id });
-    onRegistered(req, res);
+    const token = auth.login(req, res, { pk: id });
+    onRegistered(req, res, token);
     ok(res, { ok: true, next: '/admin/passkeys?done=passkey_added' });
   });
 

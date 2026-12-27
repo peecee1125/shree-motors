@@ -60,7 +60,7 @@ export function createApp(config) {
     signedOutAt: (d) => repo.getDevice(d)?.signed_out_at ?? null,
   });
   const passkeys = createPasskeyRoutes({ config, repo, auth,
-    onRegistered: (req, res) => admin.refreshSession(req, res) });
+    onRegistered: (req, res, token) => admin.rebindSession(req, res, token) });
   const views = createViews(config);
   const app = express();
   const isValidBillDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d))

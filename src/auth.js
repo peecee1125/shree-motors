@@ -7,6 +7,7 @@ const MAX_GLOBAL_FAILURES = 100;
 const LOCK_MS = 15 * 60 * 1000;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest();
+const sessionToken = (req) => parseCookies(req.headers.cookie)[COOKIE] ?? '';
 
 export function parseCookies(header = '') {
   const out = {};
@@ -97,9 +98,10 @@ export function createAuth(config, {
   }
 
   return {
+    sessionToken,
     /** The signed-in session ({d?} for password, {d?, pk} for passkey), or null. */
-    session: (req) => verifyToken(parseCookies(req.headers.cookie)[COOKIE], req),
-    isLoggedIn: (req) => verifyToken(parseCookies(req.headers.cookie)[COOKIE], req) !== null,
+    session: (req) => verifyToken(sessionToken(req), req),
+    isLoggedIn: (req) => verifyToken(sessionToken(req), req) !== null,
 
     isLockedOut(ip) {
       prune();
@@ -118,7 +120,9 @@ export function createAuth(config, {
 
     login(req, res, { pk } = {}) {
       const d = deviceFor(req, res);
-      res.append('Set-Cookie', `${COOKIE}=${issueToken(pk, d)}; ${cookieAttrs(req, config.sessionDays * 86400)}`);
+      const token = issueToken(pk, d);
+      res.append('Set-Cookie', `${COOKIE}=${token}; ${cookieAttrs(req, config.sessionDays * 86400)}`);
+      return token;
     },
 
     logout(req, res) {

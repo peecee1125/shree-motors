@@ -38,25 +38,26 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   const sign = (payload) => crypto.createHmac('sha256', key).update(payload).digest('base64url');
   const cookie = (req, value, maxAgeSec) => [`${COOKIE}=${value}`, 'Path=/admin', 'HttpOnly', 'SameSite=Strict',
     `Max-Age=${maxAgeSec}`, ...(req.secure ? ['Secure'] : [])].join('; ');
-  const sessionToken = (req) => parseCookies(req.headers.cookie).sm_session ?? '';
-  const issueCookie = (req, res, exp, token = sessionToken(req)) => {
-    const payload = Buffer.from(JSON.stringify({ exp, session: sha256(token).toString('base64url') })).toString('base64url');
+  const sessionDigest = (token) => sha256(token).toString('base64url');
+  const issueCookie = (req, res, exp, token = auth.sessionToken(req)) => {
+    const payload = Buffer.from(JSON.stringify({ exp, session: sessionDigest(token) })).toString('base64url');
     res.append('Set-Cookie', cookie(req, `${payload}.${sign(payload)}`, Math.max(0, Math.ceil((exp - Date.now()) / 1000))));
   };
+  const clearCookie = (req, res) => res.append('Set-Cookie', cookie(req, '', 0));
 
-  function isAdmin(req) {
-    if (!key) return false;
+  function grantExpiry(req) {
+    if (!key) return null;
     const token = parseCookies(req.headers.cookie)[COOKIE];
     const [payload, sig, extra] = String(token ?? '').split('.');
-    if (!payload || !sig || extra !== undefined) return false;
+    if (!payload || !sig || extra !== undefined) return null;
     const expected = sign(payload);
     if (Buffer.byteLength(sig) !== Buffer.byteLength(expected)
-      || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+      || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     try {
-      const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
-      return data.exp > Date.now() && data.session === sha256(sessionToken(req)).toString('base64url');
+      const { exp, session } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+      return exp > Date.now() && session === sessionDigest(auth.sessionToken(req)) ? exp : null;
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -67,7 +68,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
 
   // ---- Entering and leaving ----
   router.get('/admin', (req, res, next) => {
-    if (isAdmin(req)) return next();
+    if (grantExpiry(req) !== null) return next();
     send(res, (adminViews.login(ctxOf(req), { configured: Boolean(key) })));
   });
 
@@ -87,13 +88,13 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   });
 
   router.post('/admin/logout', (req, res) => {
-    res.append('Set-Cookie', cookie(req, '', 0));
+    clearCookie(req, res);
     res.redirect(303, '/backup');
   });
 
   // Everything else under /admin needs the admin session.
   router.use('/admin', (req, res, next) => {
-    if (isAdmin(req)) return next();
+    if (grantExpiry(req) !== null) return next();
     if (req.method === 'GET') return res.redirect(303, '/admin');
     if (req.is('application/json')) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'admin_required' });
     res.status(403).set('Cache-Control', 'no-store').send('Admin password needed');
@@ -227,7 +228,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
     repo.signOutDevice(req.device.id, { removePasskeys: req.body?.remove_passkeys === '1' });
     if (req.device.id !== req.deviceId) return res.redirect(303, '/admin/devices?done=signed_out');
     auth.logout(req, res);
-    res.append('Set-Cookie', cookie(req, '', 0));
+    clearCookie(req, res);
     res.redirect(303, '/login?msg=signed_out');
   });
 
@@ -285,16 +286,11 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
 
   return {
     router,
-    clearCookie: (req, res) => res.append('Set-Cookie', cookie(req, '', 0)),
-    refreshSession(req, res) {
-      if (!isAdmin(req)) return;
-      const headers = res.getHeader('Set-Cookie') ?? [];
-      const session = (Array.isArray(headers) ? headers : [headers]).findLast((c) => c.startsWith('sm_session='));
-      if (!session) return;
+    clearCookie,
+    rebindSession(req, res, token) {
       // Registration changes the workshop session, but must not extend the owner's original hour.
-      const payload = parseCookies(req.headers.cookie)[COOKIE].split('.')[0];
-      const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString());
-      issueCookie(req, res, exp, parseCookies(session.split(';')[0]).sm_session);
+      const exp = grantExpiry(req);
+      if (exp !== null) issueCookie(req, res, exp, token);
     },
   };
 }
