@@ -11,6 +11,7 @@ import { normalizeReg, isValidReg } from './reg.js';
 import { createBackup, backupInBackground, listBackups } from './backup.js';
 import { createDevices } from './devices.js';
 import { hashFile } from './photo-hash.js';
+import { createPasskeyRoutes } from './passkeys.js';
 
 // Phones convert every photo to JPEG before upload. HEIC (iPhone format) is refused because only Apple
 // browsers can show it.
@@ -47,7 +48,8 @@ export function createApp(config) {
   });
   const repo = createRepo(db);
   const identifyDevice = createDevices(repo);
-  const auth = createAuth(config);
+  const auth = createAuth(config, { passkeyExists: (id) => Boolean(repo.getPasskey(id)) });
+  const passkeys = createPasskeyRoutes({ config, repo, auth });
   const views = createViews(config);
   const app = express();
   const isValidBillDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d))
@@ -88,7 +90,7 @@ export function createApp(config) {
     t: req.t,
     lang: req.lang,
     path: req.originalUrl,
-    msg: ['saved', 'updated', 'deleted', 'backup_done', 'signed_out'].includes(req.query.msg) ? req.query.msg : null,
+    msg: ['saved', 'updated', 'deleted', 'backup_done', 'signed_out', 'passkey_added', 'passkey_removed'].includes(req.query.msg) ? req.query.msg : null,
     error: hasKey(`err_${req.query.error}`) ? req.query.error : null,
     ...extra,
   });
@@ -114,6 +116,8 @@ export function createApp(config) {
     auth.login(req, res);
     res.redirect(303, '/');
   });
+
+  app.use(passkeys.open);
 
   app.post('/logout', (req, res) => {
     auth.logout(req, res);
@@ -314,10 +318,31 @@ export function createApp(config) {
     }
   });
 
+  app.use(passkeys.signedIn);
+  app.get('/passkeys', (req, res) =>
+    send(res, views.passkeys(ctx(req), { passkeys: repo.listPasskeys(), current: auth.session(req)?.pk })));
+  const loadPasskey = (req, res, next) => {
+    const passkey = /^\d+$/.test(req.params.id) && repo.getPasskey(Number(req.params.id));
+    if (!passkey) return send(res, views.notFound(ctx(req)), 404);
+    req.passkey = passkey;
+    next();
+  };
+  app.get('/passkeys/:id/remove', loadPasskey, (req, res) =>
+    send(res, views.removePasskey(ctx(req), { passkey: req.passkey, isCurrent: auth.session(req)?.pk === req.passkey.id })));
+  app.post('/passkeys/:id/remove', loadPasskey, (req, res) => {
+    const isCurrent = auth.session(req)?.pk === req.passkey.id;
+    repo.deletePasskey(req.passkey.id);
+    if (!isCurrent) return res.redirect(303, '/passkeys?msg=passkey_removed');
+    // Removing this phone's own passkey signs it out, like removing any other phone's.
+    auth.logout(req, res);
+    res.redirect(303, '/login?msg=passkey_removed');
+  });
+
   app.use((req, res) => send(res, views.notFound(ctx(req)), 404));
 
   app.db = db;
   app.repo = repo;
+  app.passkeyChallenges = passkeys.challenges;
   app.close = () => db.close();
   return app;
 }

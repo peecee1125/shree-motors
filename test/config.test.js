@@ -51,3 +51,17 @@ test('backup schedule settings', () => {
   assert.equal(loadConfig({ ...base, BACKUP_HOUR: '25' }).backupHour, null);
   assert.equal(loadConfig({ ...base, BACKUP_KEEP: '7' }).backupKeep, 7);
 });
+
+test('PUBLIC_URL is reduced to its origin, and must be a web address', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-cfg-'));
+  try {
+    const base = { DATA_DIR: dir, APP_PASSWORD: 'long-enough-password' };
+    assert.equal(loadConfig(base).publicUrl, null);
+    assert.equal(loadConfig({ ...base, PUBLIC_URL: 'https://Cars.Example.com/app/' }).publicUrl, 'https://cars.example.com');
+    for (const bad of ['cars.example.com', 'ftp://cars.example.com', 'javascript:alert(1)']) {
+      assert.throws(() => loadConfig({ ...base, PUBLIC_URL: bad }), /PUBLIC_URL/, bad);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

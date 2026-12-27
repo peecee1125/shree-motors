@@ -9,6 +9,7 @@ services:
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD}
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
+      PUBLIC_URL: ${PUBLIC_URL:-}
       APP_TZ: ${APP_TZ:-Asia/Kolkata}
       DEFAULT_LANG: ${DEFAULT_LANG:-en}
       SESSION_DAYS: ${SESSION_DAYS:-30}

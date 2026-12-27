@@ -1,5 +1,5 @@
 import { formatReg, isValidReg, REG_RULES } from './reg.js';
-import { clientStrings, commonStrings } from './i18n.js';
+import { clientStrings, commonStrings, passkeyStrings } from './i18n.js';
 import { html, raw, icon } from './html.js';
 
 export { esc } from './html.js';
@@ -99,17 +99,27 @@ ${scripts.map((s) => html`<script src="/static/${s}" defer></script>`)}
       return layout(ctx, {
         bodyClass: 'login-page',
         brand: false,
-        scripts: ['login.js'],
-        body: html`<form method="post" action="/login" class="stack card login-card">
+        scripts: ['passkey.js', 'login.js'],
+        body: html`<div class="stack card login-card">
   <div class="login-brand"><img class="brand-mark" src="/static/icon.svg" alt=""><h1>${t('appName')}</h1></div>
+  <div id="passkey-box" class="stack" hidden>
+    <button type="button" id="passkey-btn" class="btn primary">${icon('key')}<span>${t('passkeySignIn')}</span></button>
+    <p class="help center">${t('passkeySignInSub')}</p>
+  </div>
+  <p id="passkey-error" class="notice err" role="alert" hidden></p>
+  <p id="passkey-or" class="divider" hidden><span>${t('orPassword')}</span></p>
+  <form method="post" action="/login" class="stack">
   <input id="username" name="username" type="text" autocomplete="username" value="${t('appName')}" hidden>
   <div class="field">
     <label for="password">${t('password')}</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus enterkeyhint="go">
+    <input id="password" name="password" type="password" autocomplete="current-password" required enterkeyhint="go">
   </div>
   <label class="check"><input type="checkbox" id="show-password"> ${t('showPassword')}</label>
-  <button type="submit" class="btn primary">${t('signIn')}</button>
-</form>`,
+  <button type="submit" id="password-submit" class="btn primary">${t('signIn')}</button>
+  </form>
+  <button type="button" id="passkey-alt" class="btn secondary" hidden>${icon('key')}<span>${t('passkeySignIn')}</span></button>
+</div>
+${jsonData('passkey-i18n', passkeyStrings(t))}`,
       });
     },
 
@@ -322,6 +332,11 @@ ${total > 1 ? html`<nav class="viewer-nav" aria-label="${t('pages')}">
   <p class="help">${t('restoreHelp')}</p>
 </section>
 <section class="card section">
+  <h2>${icon('key')}<span>${t('passkeys')}</span></h2>
+  <p>${t('passkeysHelp')}</p>
+  <a class="btn secondary" href="/passkeys">${t('managePasskeys')}</a>
+</section>
+<section class="card section">
   <h2>${icon('logout')}<span>${t('signOut')}</span></h2>
   <p>${t('signOutHelp')}</p>
   <a class="btn secondary" href="/logout">${t('signOut')}</a>
@@ -339,6 +354,60 @@ ${total > 1 ? html`<nav class="viewer-nav" aria-label="${t('pages')}">
 <form method="post" action="/logout" class="stack">
   <button type="submit" class="btn danger">${t('yesSignOut')}</button>
   <a class="btn secondary" href="/">${t('cancel')}</a>
+</form>`,
+      });
+    },
+
+    passkeys(ctx, { passkeys, current }) {
+      const { t } = ctx;
+      const when = (ts) => fmtDate(ts, timeZone);
+      return layout(ctx, {
+        title: t('passkeys'),
+        back: '/backup',
+        scripts: ['passkey.js'],
+        body: html`<section class="card section">
+  <h2>${icon('key')}<span>${t('addPasskey')}</span></h2>
+  <p>${t('passkeysHelp')}</p>
+  <p id="passkey-unsupported" class="notice">${t('passkeyUnsupported')}</p>
+  <form id="passkey-add" class="stack" hidden>
+    <div class="field">
+      <label for="passkey-label">${t('phoneName')}</label>
+      <input id="passkey-label" name="label" maxlength="40" autocomplete="off" placeholder="${t('phoneNameHint')}" enterkeyhint="next">
+    </div>
+    <div class="field">
+      <label for="passkey-password">${t('confirmPassword')}</label>
+      <input id="passkey-password" name="password" type="password" autocomplete="current-password" required enterkeyhint="go">
+    </div>
+    <p id="passkey-error" class="notice err" role="alert" hidden></p>
+    <button type="submit" id="passkey-add-btn" class="btn primary">${icon('key')}<span>${t('addPasskey')}</span></button>
+  </form>
+</section>
+<section class="card section">
+  <h2>${t('passkeyList')}</h2>
+  ${passkeys.length
+    ? html`<ul class="passkey-list">${passkeys.map((p) => html`<li>
+    <div class="passkey-info">
+      <strong>${p.label}</strong>${p.id === current ? html` <span class="badge">${t('thisPhone')}</span>` : ''}
+      <span class="muted">${t('addedOn', { d: when(p.created_at) })} · ${p.last_used_at ? t('lastUsedOn', { d: when(p.last_used_at) }) : t('neverUsed')}</span>
+    </div>
+    <a class="btn danger-outline small" href="/passkeys/${p.id}/remove" aria-label="${t('remove')}: ${p.label}">${t('remove')}</a>
+  </li>`)}</ul>`
+    : html`<p class="muted">${t('noPasskeys')}</p>`}
+</section>
+${jsonData('passkey-i18n', passkeyStrings(t))}`,
+      });
+    },
+
+    removePasskey(ctx, { passkey, isCurrent }) {
+      const { t } = ctx;
+      return layout(ctx, {
+        title: t('passkeys'),
+        heading: t('removePasskeyQuestion', { name: passkey.label }),
+        back: '/passkeys',
+        body: html`<p class="lead">${isCurrent ? t('removePasskeyThisPhone') : t('removePasskeyExplain')}</p>
+<form method="post" action="/passkeys/${passkey.id}/remove" class="stack">
+  <button type="submit" class="btn danger">${t('yesRemove')}</button>
+  <a class="btn secondary" href="/passkeys">${t('cancel')}</a>
 </form>`,
       });
     },

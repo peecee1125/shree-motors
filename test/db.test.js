@@ -202,3 +202,20 @@ test('searches and lists use indexes instead of reading every bill', () => {
   assert.doesNotMatch(recent, /TEMP B-TREE/);
   assert.match(plan("SELECT b.id FROM bills b JOIN cars c ON c.id = b.car_id WHERE c.reg_no = 'X'"), /idx_bills_car/);
 });
+
+test('a test copy from the early passkey build keeps its passkeys when upgraded', () => {
+  db.close();
+  const file = path.join(dir, 'early-passkeys.db');
+  db = openDb(file);
+  // Roll back to schema 4 with the passkeys table as the first passkey build made it (no device link).
+  db.exec(`DROP TABLE passkeys; PRAGMA user_version = 4;
+    CREATE TABLE passkeys (id INTEGER PRIMARY KEY AUTOINCREMENT, credential_id TEXT NOT NULL UNIQUE,
+      public_key BLOB NOT NULL, counter INTEGER NOT NULL DEFAULT 0, transports TEXT NOT NULL DEFAULT '[]',
+      label TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT 'x', last_used_at TEXT);
+    INSERT INTO passkeys (credential_id, public_key, label) VALUES ('cred-1', x'01', 'Old phone');`);
+  db.close();
+  db = openDb(file);
+  repo = createRepo(db);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+  assert.deepEqual(repo.listPasskeys().map((p) => [p.label, p.device_id]), [['Old phone', null]]);
+});

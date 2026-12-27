@@ -82,6 +82,31 @@ const STRINGS = {
   backupKind_auto: ['Automatic', 'अपने आप'],
   backupKind_manual: ['Manual', 'हाथ से'],
   'backupKind_before-restore': ['Before restore', 'रिस्टोर से पहले'],
+  passkeys: ['Passkeys', 'पासकी'],
+  passkeySignIn: ['Sign in with passkey', 'पासकी से लॉग इन करें'],
+  passkeySignInSub: ['Use fingerprint, Face ID or the phone lock', 'फ़िंगरप्रिंट, फ़ेस आईडी या फ़ोन लॉक से'],
+  orPassword: ['or use the password', 'या पासवर्ड से'],
+  passkeyWaiting: ['Follow the steps on the screen…', 'स्क्रीन पर दिए गए कदम पूरे करें…'],
+  passkeysHelp: ['With a passkey, a phone signs in with fingerprint or Face ID. No need to type the password.', 'पासकी से फ़ोन फ़िंगरप्रिंट या फ़ेस आईडी से लॉग इन करता है। पासवर्ड लिखने की ज़रूरत नहीं।'],
+  managePasskeys: ['Manage passkeys', 'पासकी संभालें'],
+  addPasskey: ['Add passkey for this phone', 'इस फ़ोन के लिए पासकी जोड़ें'],
+  phoneName: ['Name for this phone', 'इस फ़ोन का नाम'],
+  phoneNameHint: ['Example: Workshop iPhone', 'उदाहरण: वर्कशॉप आईफ़ोन'],
+  confirmPassword: ['Workshop password (to confirm)', 'वर्कशॉप का पासवर्ड (पुष्टि के लिए)'],
+  passkeyList: ['Phones with a passkey', 'पासकी वाले फ़ोन'],
+  noPasskeys: ['No passkeys yet.', 'अभी कोई पासकी नहीं है।'],
+  thisPhone: ['This phone', 'यह फ़ोन'],
+  addedOn: ['Added {d}', 'जोड़ी गई: {d}'],
+  lastUsedOn: ['Last used {d}', 'आख़िरी बार: {d}'],
+  neverUsed: ['Not used yet', 'अभी इस्तेमाल नहीं हुई'],
+  removePasskeyQuestion: ['Remove passkey for “{name}”?', '“{name}” की पासकी हटाएँ?'],
+  removePasskeyExplain: ['That phone will be signed out. It can still sign in with the password.', 'वह फ़ोन लॉग आउट हो जाएगा। वह पासवर्ड से फिर लॉग इन कर सकता है।'],
+  removePasskeyThisPhone: ['This is the phone you are using. You will be signed out now.', 'यह वही फ़ोन है जो आप चला रहे हैं। आप अभी लॉग आउट हो जाएँगे।'],
+  yesRemove: ['Yes, remove', 'हाँ, हटाएँ'],
+  passkeyUnsupported: ['Passkeys only work on the app’s secure (https) address, on a phone with a screen lock.', 'पासकी सिर्फ़ ऐप के सुरक्षित (https) पते पर, स्क्रीन लॉक वाले फ़ोन पर चलती है।'],
+  phoneN: ['Phone {n}', 'फ़ोन {n}'],
+  msg_passkey_added: ['Passkey added ✔ Next time, sign in with fingerprint or Face ID.', 'पासकी जुड़ गई ✔ अगली बार फ़िंगरप्रिंट या फ़ेस आईडी से लॉग इन करें।'],
+  msg_passkey_removed: ['Passkey removed.', 'पासकी हटा दी गई।'],
   msg_saved: ['Bill saved ✔', 'बिल सेव हो गया ✔'],
   msg_updated: ['Car number changed ✔', 'गाड़ी नंबर बदल गया ✔'],
   msg_deleted: ['Bill deleted', 'बिल हटा दिया गया'],
@@ -98,6 +123,10 @@ const STRINGS = {
   err_short: ['Type at least 4 letters or digits.', 'कम से कम 4 अक्षर या अंक लिखें।'],
   err_timeout: ['Upload is taking too long. Check internet and press Save again.', 'अपलोड में बहुत समय लग रहा है। इंटरनेट देखें और फिर से सेव दबाएँ।'],
   err_backup: ['Backup failed. Please tell the person who set up the app.', 'बैकअप नहीं हुआ। ऐप सेट करने वाले व्यक्ति को बताएँ।'],
+  err_passkey: ['Passkey sign-in did not work. Try again, or use the password.', 'पासकी से लॉग इन नहीं हुआ। फिर से कोशिश करें या पासवर्ड इस्तेमाल करें।'],
+  err_passkey_unknown: ['This phone’s passkey was removed. Sign in with the password.', 'इस फ़ोन की पासकी हटा दी गई है। पासवर्ड से लॉग इन करें।'],
+  err_passkey_add: ['Could not add the passkey. Please try again.', 'पासकी नहीं जुड़ी। फिर से कोशिश करें।'],
+  err_passkey_exists: ['This phone already has a passkey.', 'इस फ़ोन में पहले से पासकी है।'],
   err_network: ['Could not save. Check internet and try again.', 'सेव नहीं हुआ। इंटरनेट देखें और फिर से कोशिश करें।'],
 };
 
@@ -126,4 +155,10 @@ export function clientStrings(t) {
 // Strings for the script that runs on every page (uploads saved while offline).
 export function commonStrings(t) {
   return Object.fromEntries(['outboxWaiting', 'outboxUploading', 'outboxDone', 'outboxFailed', 'ok'].map((k) => [k, t(k, { n: '{n}', reg: '{reg}' })]));
+}
+
+// Strings for the passkey script (login and passkeys pages).
+export function passkeyStrings(t) {
+  return Object.fromEntries(['passkeyWaiting', 'passkeySignIn', 'addPasskey', 'err_passkey', 'err_passkey_unknown', 'err_passkey_add',
+    'err_passkey_exists', 'err_password', 'err_locked', 'err_network'].map((k) => [k, t(k)]));
 }

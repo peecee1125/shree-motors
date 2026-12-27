@@ -116,6 +116,23 @@ const MIGRATIONS = [
     ALTER TABLE photos ADD COLUMN sha256 TEXT;
     CREATE INDEX idx_photos_sha256 ON photos(sha256);
   `),
+
+  // 5. Passkeys (fingerprint / Face ID sign-in), each linked to the device that added it.
+  //    IF NOT EXISTS: test copies made by an early passkey build already have the table without device_id.
+  (db) => db.exec(`
+    CREATE TABLE IF NOT EXISTS passkeys (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      credential_id TEXT NOT NULL UNIQUE,
+      public_key    BLOB NOT NULL,
+      counter       INTEGER NOT NULL DEFAULT 0,
+      transports    TEXT NOT NULL DEFAULT '[]',
+      label         TEXT NOT NULL,
+      created_at    TEXT NOT NULL DEFAULT (${NOW}),
+      last_used_at  TEXT
+    );
+    ALTER TABLE passkeys ADD COLUMN device_id INTEGER REFERENCES devices(id);
+    CREATE INDEX idx_passkeys_device ON passkeys(device_id);
+  `),
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -209,7 +226,16 @@ export function createRepo(db) {
     insertDevice: db.prepare('INSERT INTO devices (token_hash, label, user_agent) VALUES (?, ?, ?)'),
     deviceByToken: db.prepare('SELECT id, last_seen_at FROM devices WHERE token_hash = ?'),
     deviceSeen: db.prepare(`UPDATE devices SET last_seen_at = ${NOW} WHERE id = ?`),
+    listPasskeys: db.prepare(`SELECT id, credential_id, transports, label, device_id, created_at, last_used_at
+      FROM passkeys ORDER BY id`),
+    getPasskey: db.prepare('SELECT id, label, device_id FROM passkeys WHERE id = ?'),
+    passkeyByCredential: db.prepare('SELECT * FROM passkeys WHERE credential_id = ?'),
+    insertPasskey: db.prepare(`INSERT INTO passkeys (credential_id, public_key, counter, transports, label, device_id)
+      VALUES (?, ?, ?, ?, ?, ?)`),
+    passkeyUsed: db.prepare(`UPDATE passkeys SET counter = ?, last_used_at = ${NOW} WHERE id = ?`),
+    deletePasskey: db.prepare('DELETE FROM passkeys WHERE id = ?'),
   };
+  const parseTransports = (row) => row && { ...row, transports: JSON.parse(row.transports) };
 
   const carIdFor = (reg) => {
     q.insertCar.run(reg, fuzzyReg(reg));
@@ -266,5 +292,12 @@ export function createRepo(db) {
       Number(q.insertDevice.run(tokenHash, label, userAgent ?? null).lastInsertRowid),
     deviceByToken: (tokenHash) => q.deviceByToken.get(tokenHash),
     deviceSeen: (id) => q.deviceSeen.run(id),
+    listPasskeys: () => q.listPasskeys.all().map(parseTransports),
+    getPasskey: (id) => q.getPasskey.get(id),
+    passkeyByCredential: (credentialId) => parseTransports(q.passkeyByCredential.get(credentialId)),
+    addPasskey: ({ credentialId, publicKey, counter, transports, label, deviceId = null }) => Number(q.insertPasskey
+      .run(credentialId, publicKey, counter, JSON.stringify(transports ?? []), label, deviceId).lastInsertRowid),
+    passkeyUsed: (id, counter) => q.passkeyUsed.run(counter, id),
+    deletePasskey: (id) => q.deletePasskey.run(id).changes > 0,
   };
 }

@@ -15,6 +15,7 @@ const reqWith = (cookie) => ({ headers: { cookie } });
 test('parseCookies reads multiple and encoded cookies', () => {
   assert.deepEqual(parseCookies('a=1; b=x%20y; bad'), { a: '1', b: 'x y' });
   assert.deepEqual(parseCookies(undefined), {});
+  assert.deepEqual(parseCookies('a=%%%; b=%41'), { a: '%%%', b: 'A' });
 });
 
 test('a session cookie is valid until it expires', () => {
@@ -78,4 +79,64 @@ test('checkPassword handles missing input', () => {
   const auth = createAuth(config);
   assert.ok(!auth.checkPassword('1.1.1.1', undefined));
   assert.ok(!auth.checkPassword('1.1.1.1', ''));
+});
+
+function cookieFor(auth, opts) {
+  const res = { cookies: [], append(_, v) { this.cookies.push(v); } };
+  auth.login({ secure: false }, res, opts);
+  return res.cookies[0].split(';')[0];
+}
+const forge = (data, sig = 'x') => `sm_session=${Buffer.from(JSON.stringify(data)).toString('base64url')}.${sig}`;
+
+test('passkey sessions last only while the passkey exists', () => {
+  const live = new Set([7]);
+  const auth = createAuth(config, { passkeyExists: (id) => live.has(id) });
+  const cookie = cookieFor(auth, { pk: 7 });
+  assert.deepEqual(auth.session(reqWith(cookie)), { pk: 7 });
+  assert.deepEqual(auth.session(reqWith(cookieFor(auth))), {});
+  live.delete(7);
+  assert.equal(auth.session(reqWith(cookie)), null);
+  assert.ok(!auth.isLoggedIn(reqWith(cookie)));
+});
+
+test('passkey sessions survive a password change; password sessions do not', () => {
+  const opts = { passkeyExists: () => true };
+  const before = createAuth(config, opts);
+  const pkCookie = cookieFor(before, { pk: 3 });
+  const pwCookie = cookieFor(before);
+  const after = createAuth({ ...config, password: 'new-password-1' }, opts);
+  assert.deepEqual(after.session(reqWith(pkCookie)), { pk: 3 });
+  assert.equal(after.session(reqWith(pwCookie)), null);
+  // A new session secret signs out everyone.
+  assert.equal(createAuth({ ...config, sessionSecret: 'other' }, opts).session(reqWith(pkCookie)), null);
+});
+
+test('a password session cannot be turned into a passkey session, or the reverse', () => {
+  const auth = createAuth(config, { passkeyExists: () => true });
+  const [, pwToken] = cookieFor(auth).split('=');
+  const [, pkToken] = cookieFor(auth, { pk: 1 }).split('=');
+  const [pwPayload, pwSig] = pwToken.split('.');
+  const [pkPayload, pkSig] = pkToken.split('.');
+  const exp = JSON.parse(Buffer.from(pwPayload, 'base64url')).exp;
+  assert.equal(auth.session(reqWith(forge({ exp, pk: 1 }, pwSig))), null);
+  assert.equal(auth.session(reqWith(`sm_session=${pkPayload}.${pwSig}`)), null);
+  assert.equal(auth.session(reqWith(`sm_session=${pwPayload}.${pkSig}`)), null);
+  assert.equal(auth.session(reqWith(`sm_session=${pwToken}.extra`)), null);
+});
+
+test('odd session contents are rejected without errors', () => {
+  const auth = createAuth(config, { passkeyExists: () => true });
+  for (const data of [null, 5, 'str', { exp: 'soon' }, { exp: Date.now() + 1e6, pk: 'x' }, { exp: Date.now() + 1e6, pk: 1.5 }]) {
+    assert.equal(auth.session(reqWith(forge(data))), null, JSON.stringify(data));
+  }
+  assert.equal(auth.session(reqWith('sm_session=%%%')), null);
+  assert.equal(auth.session(reqWith('sm_session=.')), null);
+});
+
+test('recordFailure and clearFailures drive the same lockout as wrong passwords', () => {
+  const auth = createAuth(config);
+  for (let i = 0; i < 10; i++) auth.recordFailure('1.1.1.1');
+  assert.ok(auth.isLockedOut('1.1.1.1'));
+  auth.clearFailures('1.1.1.1');
+  assert.ok(!auth.isLockedOut('1.1.1.1'));
 });

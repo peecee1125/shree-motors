@@ -46,7 +46,12 @@ Other details:
 - **Works with a weak signal:** if there's no internet when **Save** is pressed (or the upload stalls), the bill is
   kept on the phone and uploads by itself when the connection is back. A yellow note shows how many are waiting.
 - **Home Screen app:** add it from Safari (Share › Add to Home Screen) for a full-screen app with its own icon.
-- After 10 wrong passwords an address is blocked for 15 minutes (100 wrong passwords from anywhere blocks all sign-ins for 15 minutes).
+- **Passkeys (fingerprint / Face ID):** each phone can add a passkey under **Backup & sign out › Manage passkeys**
+  (the workshop password is asked once to confirm). After that, the login page shows a big **Sign in with passkey**
+  button on that phone. Removing a phone's passkey signs that phone out at once, which is the way to lock out a
+  lost phone. Passkey sign-ins stay valid when the password is changed; password sign-ins don't.
+  Passkeys need HTTPS (or `localhost` when testing), so they don't work at `http://<nas-ip>:3200`.
+- After 10 wrong passwords (or failed passkey checks) an address is blocked for 15 minutes (100 wrong passwords from anywhere blocks all sign-ins for 15 minutes).
 - Bills are dated by the bill date if entered, otherwise the upload date in India time.
 - Each bill records which phone added, changed or deleted it (each browser gets its own device record,
   e.g. "iPhone · Safari"). Not shown in the app yet; it's there for staff logins and change history later.
@@ -106,12 +111,17 @@ In Cloudflare **Zero Trust → Networks → Tunnels**, open your tunnel and add 
 (e.g. `bills.example.com`) with service **`http://<nas-ip>:3200`**. If your `cloudflared` container is on the same
 Docker network as this stack, `http://shree-motors:3000` also works.
 
+Set `PUBLIC_URL` to this address (e.g. `https://bills.example.com`) in the stack's environment variables. Passkeys are
+tied to it, so changing it later means every phone has to add its passkey again.
+
 The app trusts the tunnel's forwarded headers automatically (it comes from a private address), so sign-in cookies are
 marked secure over HTTPS and login limits apply per real visitor.
 
 ### 4. On the iPhones
 
 Open the public URL in Safari, sign in, then **Share → Add to Home Screen**. It then opens full-screen like an app.
+Then open **Backup & sign out › Manage passkeys**, type a name for the phone and the password, and tap
+**Add passkey for this phone**; from then on it signs in with Touch ID / Face ID.
 
 ### Updating the app
 
@@ -190,6 +200,7 @@ All settings go in `.env` (or Portainer's environment variables). See [.env.exam
 | Setting | Default | Purpose |
 |---|---|---|
 | `APP_PASSWORD` | (required) | Shared password: 8+ characters locally, 12+ in Docker |
+| `PUBLIC_URL` | (from each request) | Public HTTPS address, e.g. `https://bills.example.com`; passkeys are tied to it |
 | `DB_PATH` / `PHOTOS_PATH` / `BACKUP_PATH` | `/Volume1/ShreeMotorsApp/db`, `…/photos`, `…/backups` | NAS folders for database, photos and backups (Docker) |
 | `DATA_DIR` / `PHOTOS_DIR` / `BACKUP_DIR` | `./data`, `./data/photos`, `./data/backups` | Same, when running with Node directly |
 | `PUID` / `PGID` | `1000` | NAS user and group that own the data folders (Docker) |
@@ -214,7 +225,7 @@ a read-only database browser: see tables, run `SELECT` queries, export CSV. It c
 Don't add it to the Cloudflare tunnel. Stop the stack when you're not using it.
 
 Main tables: `cars` (one row per car number), `bills` (one per bill; `car_id` → `cars`), `photos` (pages of a bill,
-files under the photos folder), `devices` (phones and browsers that have signed in). Deleted bills stay in `bills` with
+files under the photos folder), `devices` (phones and browsers that have signed in), `passkeys` (one per phone that signs in with a passkey; `device_id` → `devices`). Deleted bills stay in `bills` with
 `deleted_at` set. Example:
 
 ```sql
