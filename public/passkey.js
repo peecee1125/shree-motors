@@ -131,10 +131,7 @@
       showError(null);
       busy(btn, true, s.addPasskey);
       try {
-        const options = await post('/passkeys/options', {
-          label: form.elements.label.value,
-          password: form.elements.password.value,
-        });
+        const options = await post('/admin/passkeys/options', { label: form.elements.label.value });
         const cred = await navigator.credentials.create({
           publicKey: {
             ...options,
@@ -143,15 +140,18 @@
             excludeCredentials: withIds(options.excludeCredentials),
           },
         });
-        const result = await post('/passkeys', credentialJSON(cred));
+        const result = await post('/admin/passkeys', credentialJSON(cred));
         remember(true);
         location.assign(result.next);
         return;
       } catch (err) {
+        if (err.apiCode === 'admin_required') {
+          location.assign('/admin');
+          return;
+        }
         // The phone refuses when it already holds one of this app's passkeys.
         if (err.name === 'InvalidStateError') showError('passkey_exists');
         else if (!cancelled(err)) showError(codeOf(err, 'passkey_add'));
-        if (err.apiCode === 'password') form.elements.password.value = '';
       }
       busy(btn, false, s.addPasskey);
     });

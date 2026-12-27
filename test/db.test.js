@@ -208,7 +208,7 @@ test('a test copy from the early passkey build keeps its passkeys when upgraded'
   const file = path.join(dir, 'early-passkeys.db');
   db = openDb(file);
   // Roll back to schema 4 with the passkeys table as the first passkey build made it (no device link).
-  db.exec(`DROP TABLE passkeys; PRAGMA user_version = 4;
+  db.exec(`DROP TABLE passkeys; ALTER TABLE devices DROP COLUMN signed_out_at; PRAGMA user_version = 4;
     CREATE TABLE passkeys (id INTEGER PRIMARY KEY AUTOINCREMENT, credential_id TEXT NOT NULL UNIQUE,
       public_key BLOB NOT NULL, counter INTEGER NOT NULL DEFAULT 0, transports TEXT NOT NULL DEFAULT '[]',
       label TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT 'x', last_used_at TEXT);

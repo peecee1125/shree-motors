@@ -60,7 +60,9 @@ test('pages link versioned CSS so phones pick up app updates', async () => {
 test('sign in, add a multi-page bill, and view it', async () => {
   const res = await req('/login', { method: 'POST', body: new URLSearchParams({ password: 'correct-horse' }) });
   assert.equal(res.status, 303);
-  cookie = res.headers.get('set-cookie').split(';')[0];
+  // Signing in sets this phone's device cookie and the session cookie; keep both, like a browser.
+  cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  assert.match(cookie, /sm_dev=.*sm_session=/);
 
   const added = await addBill('mh-12 ab 1234', { photos: 2 });
   assert.equal(added.status, 303);
@@ -303,16 +305,13 @@ test('iPhone HEIC photos are refused (most browsers cannot show them)', async ()
 });
 
 test('saved photos get a fingerprint, and bills record which phone added, edited and deleted them', async () => {
-  const visit = await req('/');
-  const device = visit.headers.get('set-cookie').match(/sm_dev=[\w-]+/)[0];
-  const asPhone = (p, opts = {}) => req(p, { ...opts, headers: { cookie: `${cookie}; ${device}` } });
 
   const fd = new FormData();
   fd.append('reg', 'GA07FP0001');
   fd.append('photos', new Blob([JPEG], { type: 'image/jpeg' }), 'p.jpg');
-  const id = billId(await asPhone('/bills', { method: 'POST', body: fd }));
-  await asPhone(`/bills/${id}/edit`, { method: 'POST', body: new URLSearchParams({ reg: 'GA07FP0002' }) });
-  await asPhone(`/bills/${id}/delete`, { method: 'POST' });
+  const id = billId(await req('/bills', { method: 'POST', body: fd }));
+  await req(`/bills/${id}/edit`, { method: 'POST', body: new URLSearchParams({ reg: 'GA07FP0002' }) });
+  await req(`/bills/${id}/delete`, { method: 'POST' });
 
   const devId = app.db.prepare('SELECT MAX(id) AS id FROM devices').get().id;
   const bill = app.db.prepare('SELECT created_by, updated_by, deleted_by FROM bills WHERE id = ?').get(id);

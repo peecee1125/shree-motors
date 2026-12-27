@@ -8,6 +8,7 @@ import { loadConfig } from '../src/config.js';
 import { createApp } from '../src/app.js';
 
 export const PASSWORD = 'demo-password-123';
+export const ADMIN_PASSWORD = 'demo-admin-password-123';
 
 // iPhone SE (2nd gen): 375x667 points, 2x pixels = 750x1334 screenshots.
 export const IPHONE_SE_2 = {
@@ -21,7 +22,7 @@ export const IPHONE_SE_2 = {
 
 export async function startApp(env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-e2e-'));
-  const config = loadConfig({ DATA_DIR: dir, APP_PASSWORD: PASSWORD, ...env });
+  const config = loadConfig({ DATA_DIR: dir, APP_PASSWORD: PASSWORD, ADMIN_PASSWORD, ...env });
   const app = createApp(config);
   const server = app.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -43,6 +44,16 @@ export async function launchChrome() {
     return await chromium.launch({ channel: 'chrome' });
   } catch (err) {
     return null;
+  }
+}
+
+// Opens Admin on a signed-in page (asks for the admin password if needed).
+export async function enterAdmin(page, url) {
+  await page.goto(`${url}/admin`);
+  if (await page.isVisible('#admin-password')) {
+    await page.fill('#admin-password', ADMIN_PASSWORD);
+    await page.click('main button[type=submit]');
+    await page.waitForSelector('.admin-nav');
   }
 }
 

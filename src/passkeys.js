@@ -52,7 +52,7 @@ export function createChallengeStore() {
   };
 }
 
-export function createPasskeyRoutes({ config, repo, auth }) {
+export function createPasskeyRoutes({ config, repo, auth, onRegistered = () => {} }) {
   const challenges = createChallengeStore();
   const json = express.json({ limit: '32kb' });
   const fail = (res, status, error) => res.status(status).set('Cache-Control', 'no-store').json({ error });
@@ -106,13 +106,11 @@ export function createPasskeyRoutes({ config, repo, auth }) {
     ok(res, { ok: true, next: '/' });
   });
 
-  // Routes for signed-in people (managing passkeys). Mounted after the sign-in check.
-  const signedIn = express.Router();
+  // Adding passkeys happens in Admin: this router is mounted behind the admin password.
+  const admin = express.Router();
 
-  // Step 1 of adding a passkey: confirm the workshop password, then send the phone what it needs to make one.
-  signedIn.post('/passkeys/options', json, async (req, res) => {
-    if (auth.isLockedOut(req.ip)) return fail(res, 429, 'locked');
-    if (!auth.checkPassword(req.ip, req.body?.password)) return fail(res, 401, 'password');
+  // Step 1 of adding a passkey: send the phone what it needs to make one.
+  admin.post('/admin/passkeys/options', json, async (req, res) => {
     const existing = repo.listPasskeys();
     const label = cleanLabel(req.body?.label) || req.t('phoneN', { n: existing.length + 1 });
     const { rpID } = relyingParty(config, req);
@@ -132,7 +130,7 @@ export function createPasskeyRoutes({ config, repo, auth }) {
   });
 
   // Step 2: check the new passkey and save it. This phone's session then belongs to the passkey.
-  signedIn.post('/passkeys', json, async (req, res) => {
+  admin.post('/admin/passkeys', json, async (req, res) => {
     const pending = challenges.take(req, res, 'register');
     if (!pending) return fail(res, 400, 'passkey_add');
     const { origin, rpID } = relyingParty(config, req);
@@ -161,8 +159,9 @@ export function createPasskeyRoutes({ config, repo, auth }) {
       deviceId: req.deviceId ?? null,
     });
     auth.login(req, res, { pk: id });
-    ok(res, { ok: true, next: '/passkeys?msg=passkey_added' });
+    onRegistered(req, res);
+    ok(res, { ok: true, next: '/admin/passkeys?done=passkey_added' });
   });
 
-  return { open, signedIn, challenges };
+  return { open, admin, challenges };
 }

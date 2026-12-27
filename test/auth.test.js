@@ -140,3 +140,41 @@ test('recordFailure and clearFailures drive the same lockout as wrong passwords'
   auth.clearFailures('1.1.1.1');
   assert.ok(!auth.isLockedOut('1.1.1.1'));
 });
+
+test('sessions remember the device that signed in, and end when an admin signs that device out', () => {
+  let signedOut = null;
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-27T10:00:00Z') });
+  try {
+    const auth = createAuth(config, { deviceFor: () => 5, signedOutAt: (d) => (d === 5 ? signedOut : null) });
+    const cookie = cookieFor(auth);
+    assert.deepEqual(auth.session(reqWith(cookie)), { d: 5 });
+
+    mock.timers.tick(1000);
+    signedOut = new Date().toISOString();
+    assert.equal(auth.session(reqWith(cookie)), null, 'signed out after this session began');
+
+    mock.timers.tick(1000);
+    const fresh = cookieFor(auth);
+    assert.deepEqual(auth.session(reqWith(fresh)), { d: 5 }, 'signing in again afterwards works');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a session without a device still works; a forged device id is refused', () => {
+  const auth = createAuth(config, { signedOutAt: () => '2999-01-01T00:00:00.000Z' });
+  assert.deepEqual(auth.session(reqWith(cookieFor(auth))), {});
+  const exp = Date.now() + 60000;
+  assert.equal(auth.session(reqWith(forge({ exp, d: '5' }))), null);
+  assert.equal(auth.session(reqWith(forge({ exp, d: 1.5 }))), null);
+});
+
+test('a session from before devices were recorded ends when its browser\'s device is signed out', () => {
+  let signedOut = null;
+  const old = createAuth(config); // issues sessions without d, like the version before this one
+  const cookie = cookieFor(old);
+  const auth = createAuth(config, { currentDevice: () => 9, signedOutAt: (d) => (d === 9 ? signedOut : null) });
+  assert.deepEqual(auth.session(reqWith(cookie)), {});
+  signedOut = new Date().toISOString();
+  assert.equal(auth.session(reqWith(cookie)), null);
+});

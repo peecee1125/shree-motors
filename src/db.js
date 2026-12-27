@@ -133,6 +133,9 @@ const MIGRATIONS = [
     ALTER TABLE passkeys ADD COLUMN device_id INTEGER REFERENCES devices(id);
     CREATE INDEX idx_passkeys_device ON passkeys(device_id);
   `),
+
+  // 6. An admin can sign a device out: its sessions from before this time stop working.
+  (db) => db.exec('ALTER TABLE devices ADD COLUMN signed_out_at TEXT'),
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -203,6 +206,13 @@ export function createRepo(db) {
     insertPhoto: db.prepare(`INSERT INTO photos (bill_id, position, file_path, mime_type, size_bytes, thumb_path, sha256)
       VALUES (?, ?, ?, ?, ?, ?, ?)`),
     getBill: db.prepare(`SELECT ${BILL_COLUMNS} FROM ${BILLS} WHERE b.id = ? AND b.deleted_at IS NULL`),
+    getDeletedBill: db.prepare(`SELECT ${BILL_COLUMNS}, b.deleted_at FROM ${BILLS}
+      WHERE b.id = ? AND b.deleted_at IS NOT NULL`),
+    deletedBills: db.prepare(`SELECT ${BILL_COLUMNS}, b.deleted_at, d.label AS deleted_by_label FROM ${BILLS}
+      LEFT JOIN devices d ON d.id = b.deleted_by WHERE b.deleted_at IS NOT NULL ORDER BY b.deleted_at DESC, b.id DESC`),
+    undelete: db.prepare(`UPDATE bills SET deleted_at = NULL, deleted_by = NULL, updated_at = ${NOW}, updated_by = ?
+      WHERE id = ? AND deleted_at IS NOT NULL`),
+    anyPhoto: db.prepare('SELECT id, file_path, thumb_path, mime_type FROM photos WHERE id = ?'),
     billPhotos: db.prepare('SELECT id, position FROM photos WHERE bill_id = ? ORDER BY position'),
     getPhoto: db.prepare(`SELECT p.id, p.file_path, p.thumb_path, p.mime_type FROM photos p
       JOIN bills b ON b.id = p.bill_id WHERE p.id = ? AND b.deleted_at IS NULL`),
@@ -226,8 +236,25 @@ export function createRepo(db) {
     insertDevice: db.prepare('INSERT INTO devices (token_hash, label, user_agent) VALUES (?, ?, ?)'),
     deviceByToken: db.prepare('SELECT id, last_seen_at FROM devices WHERE token_hash = ?'),
     deviceSeen: db.prepare(`UPDATE devices SET last_seen_at = ${NOW} WHERE id = ?`),
-    listPasskeys: db.prepare(`SELECT id, credential_id, transports, label, device_id, created_at, last_used_at
-      FROM passkeys ORDER BY id`),
+    listDevices: db.prepare(`SELECT d.id, d.label, d.user_agent, d.created_at, d.last_seen_at, d.signed_out_at,
+        (SELECT COUNT(*) FROM bills b WHERE b.created_by = d.id) AS bills_added,
+        (SELECT COUNT(*) FROM passkeys p WHERE p.device_id = d.id) AS passkey_count
+      FROM devices d ORDER BY d.last_seen_at DESC, d.id DESC`),
+    getDevice: db.prepare('SELECT id, label, created_at, last_seen_at, signed_out_at FROM devices WHERE id = ?'),
+    renameDevice: db.prepare('UPDATE devices SET label = ? WHERE id = ?'),
+    signOutDevice: db.prepare(`UPDATE devices SET signed_out_at = ${NOW} WHERE id = ?`),
+    deletePasskeysOfDevice: db.prepare('DELETE FROM passkeys WHERE device_id = ?'),
+    counts: db.prepare(`SELECT
+        (SELECT COUNT(*) FROM bills WHERE deleted_at IS NULL) AS bills,
+        (SELECT COUNT(*) FROM bills WHERE deleted_at IS NOT NULL) AS deleted_bills,
+        (SELECT COUNT(*) FROM cars c WHERE EXISTS (SELECT 1 FROM bills b WHERE b.car_id = c.id AND b.deleted_at IS NULL)) AS cars,
+        (SELECT COUNT(*) FROM photos) AS photos,
+        (SELECT COALESCE(SUM(size_bytes), 0) FROM photos) AS photo_bytes,
+        (SELECT COUNT(*) FROM devices) AS devices,
+        (SELECT COUNT(*) FROM passkeys) AS passkeys`),
+    listPasskeys: db.prepare(`SELECT p.id, p.credential_id, p.transports, p.label, p.device_id, d.label AS device_label,
+        p.created_at, p.last_used_at
+      FROM passkeys p LEFT JOIN devices d ON d.id = p.device_id ORDER BY p.id`),
     getPasskey: db.prepare('SELECT id, label, device_id FROM passkeys WHERE id = ?'),
     passkeyByCredential: db.prepare('SELECT * FROM passkeys WHERE credential_id = ?'),
     insertPasskey: db.prepare(`INSERT INTO passkeys (credential_id, public_key, counter, transports, label, device_id)
@@ -264,6 +291,15 @@ export function createRepo(db) {
       return bill;
     },
     getPhoto: (id) => q.getPhoto.get(id),
+    // Admin: deleted bills stay in the database and can be brought back.
+    deletedBills: () => q.deletedBills.all(),
+    getDeletedBill(id) {
+      const bill = q.getDeletedBill.get(id);
+      if (bill) bill.photos = q.billPhotos.all(id);
+      return bill;
+    },
+    undeleteBill: (id, deviceId = null) => q.undelete.run(deviceId, id).changes > 0,
+    photoIncludingDeleted: (id) => q.anyPhoto.get(id),
     billIdForClientId: (clientId) => (clientId ? q.byClientId.get(clientId)?.id ?? null : null),
     billsForReg: (reg) => q.billsForReg.all(reg),
     // Matches anywhere in the number; exact matches first, then numbers ending with the query.
@@ -292,6 +328,23 @@ export function createRepo(db) {
       Number(q.insertDevice.run(tokenHash, label, userAgent ?? null).lastInsertRowid),
     deviceByToken: (tokenHash) => q.deviceByToken.get(tokenHash),
     deviceSeen: (id) => q.deviceSeen.run(id),
+    listDevices: () => q.listDevices.all(),
+    getDevice: (id) => q.getDevice.get(id),
+    renameDevice: (id, label) => q.renameDevice.run(label, id).changes > 0,
+    // Ends the device's sessions; with removePasskeys its passkeys go too, so it can't sign straight back in.
+    signOutDevice(id, { removePasskeys = false } = {}) {
+      db.exec('BEGIN');
+      try {
+        const changed = q.signOutDevice.run(id).changes > 0;
+        const passkeys = removePasskeys ? q.deletePasskeysOfDevice.run(id).changes : 0;
+        db.exec('COMMIT');
+        return { changed, passkeys };
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
+    counts: () => ({ ...q.counts.get() }),
     listPasskeys: () => q.listPasskeys.all().map(parseTransports),
     getPasskey: (id) => q.getPasskey.get(id),
     passkeyByCredential: (credentialId) => parseTransports(q.passkeyByCredential.get(credentialId)),

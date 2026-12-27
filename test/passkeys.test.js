@@ -10,11 +10,12 @@ import { createChallengeStore, cleanLabel, relyingParty } from '../src/passkeys.
 import { createAuthenticator, FLAGS } from './support/authenticator.js';
 
 const PASSWORD = 'correct-horse';
+const ADMIN_PASSWORD = 'admin-password-123';
 
 // A fresh app for each test, so failed attempts in one test can't lock out another.
 async function startServer(t, env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-passkey-'));
-  const app = createApp(loadConfig({ DATA_DIR: dir, APP_PASSWORD: PASSWORD, ...env }));
+  const app = createApp(loadConfig({ DATA_DIR: dir, APP_PASSWORD: PASSWORD, ADMIN_PASSWORD, ...env }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   t.after(() => {
@@ -58,6 +59,11 @@ function createPhone(base) {
       const res = await phone.req('/login', { method: 'POST', body: new URLSearchParams({ password: PASSWORD }) });
       assert.equal(res.status, 303);
     },
+    // Passkeys are added in Admin, which needs the admin password on top of signing in.
+    async admin() {
+      const res = await phone.req('/admin/login', { method: 'POST', body: new URLSearchParams({ password: ADMIN_PASSWORD }) });
+      assert.equal(res.status, 303);
+    },
     async isSignedIn() {
       return (await phone.req('/')).status === 200;
     },
@@ -69,9 +75,10 @@ function createPhone(base) {
 }
 
 async function addPasskey(phone, origin, key, { label = 'Workshop iPhone', ...regOpts } = {}) {
-  const opts = await phone.post('/passkeys/options', { password: PASSWORD, label });
+  if (!phone.jar.has('sm_admin')) await phone.admin();
+  const opts = await phone.post('/admin/passkeys/options', { label });
   assert.equal(opts.status, 200, JSON.stringify(opts.body));
-  const result = await phone.post('/passkeys', key.register(opts.body, origin, regOpts));
+  const result = await phone.post('/admin/passkeys', key.register(opts.body, origin, regOpts));
   return { opts: opts.body, result };
 }
 
@@ -83,15 +90,24 @@ async function passkeyLogin(phone, origin, key, assertOpts = {}) {
 
 const passkeyRows = (app) => app.db.prepare('SELECT * FROM passkeys ORDER BY id').all();
 
-test('passkey pages need sign-in, but passkey sign-in itself does not', async (t) => {
+test('managing passkeys needs sign-in and the admin password, but passkey sign-in itself does not', async (t) => {
   const { phone } = await startServer(t);
   const p = phone();
-  assert.equal((await p.req('/passkeys')).headers.get('location'), '/login');
-  assert.equal((await p.req('/passkeys/1/remove')).headers.get('location'), '/login');
-  assert.equal((await p.post('/passkeys/options', { password: PASSWORD })).status, 401);
-  assert.equal((await p.post('/passkeys', {})).status, 401);
-  assert.equal((await p.req('/passkeys/1/remove', { method: 'POST' })).status, 401);
+  assert.equal((await p.req('/admin/passkeys')).headers.get('location'), '/login');
+  assert.equal((await p.req('/admin/passkeys/1/remove')).headers.get('location'), '/login');
+  assert.equal((await p.post('/admin/passkeys/options', {})).status, 401);
+  assert.equal((await p.post('/admin/passkeys', {})).status, 401);
+  assert.equal((await p.req('/admin/passkeys/1/remove', { method: 'POST' })).status, 401);
   assert.equal((await p.post('/passkey/login/options')).status, 200);
+  p.jar.delete('sm_wa');
+
+  await p.login();
+  assert.equal((await p.req('/passkeys')).headers.get('location'), '/admin/passkeys', 'old address still leads there');
+  assert.equal((await p.req('/admin/passkeys')).headers.get('location'), '/admin');
+  assert.equal((await p.post('/admin/passkeys/options', {})).status, 403);
+  assert.equal((await p.post('/admin/passkeys', {})).status, 403);
+  assert.equal((await p.req('/admin/passkeys/1/remove', { method: 'POST' })).status, 403);
+  assert.ok(!p.jar.has('sm_wa'), 'no challenge without admin');
 });
 
 test('the login page offers passkeys through its script, and the backup page links to them', async (t) => {
@@ -104,22 +120,19 @@ test('the login page offers passkeys through its script, and the backup page lin
   const strings = JSON.parse(login.match(/<script id="passkey-i18n" type="application\/json">(.*?)<\/script>/)[1]);
   assert.equal(strings.err_passkey_unknown, 'This phone’s passkey was removed. Sign in with the password.');
   await p.login();
-  assert.match(await p.page('/backup'), /href="\/passkeys">Manage passkeys</);
-  const page = await p.page('/passkeys');
+  assert.match(await p.page('/backup'), /href="\/admin">Open admin</);
+  await p.admin();
+  const page = await p.page('/admin/passkeys');
   assert.match(page, /No passkeys yet\./);
   // Shown until the script finds the phone can make passkeys.
   assert.match(page, /<p id="passkey-unsupported" class="notice">/);
   assert.match(page, /<form id="passkey-add" class="stack" hidden>/);
 });
 
-test('adding a passkey needs the password, then saves it and ties this phone to it', async (t) => {
+test('adding a passkey in Admin saves it and ties this phone to it', async (t) => {
   const { app, phone, origin } = await startServer(t);
   const p = phone();
   await p.login();
-
-  const wrong = await p.post('/passkeys/options', { password: 'nope', label: 'X' });
-  assert.deepEqual([wrong.status, wrong.body], [401, { error: 'password' }]);
-  assert.ok(!p.jar.has('sm_wa'), 'no challenge without the password');
 
   const key = createAuthenticator();
   const { opts, result } = await addPasskey(p, origin, key);
@@ -129,7 +142,7 @@ test('adding a passkey needs the password, then saves it and ties this phone to 
   assert.equal(opts.attestation, 'none');
   assert.deepEqual(opts.authenticatorSelection, { residentKey: 'required', userVerification: 'required', requireResidentKey: true });
   assert.deepEqual(opts.excludeCredentials, []);
-  assert.deepEqual([result.status, result.body], [200, { ok: true, next: '/passkeys?msg=passkey_added' }]);
+  assert.deepEqual([result.status, result.body], [200, { ok: true, next: '/admin/passkeys?done=passkey_added' }]);
 
   const [row] = passkeyRows(app);
   assert.equal(row.label, 'Workshop iPhone');
@@ -142,10 +155,10 @@ test('adding a passkey needs the password, then saves it and ties this phone to 
 
   const session = JSON.parse(Buffer.from(p.jar.get('sm_session').split('.')[0], 'base64url'));
   assert.equal(session.pk, row.id);
-  const page = await p.page('/passkeys?msg=passkey_added');
+  const page = await p.page('/admin/passkeys?done=passkey_added');
   assert.match(page, /Passkey added ✔/);
   assert.match(page, /<strong>Workshop iPhone<\/strong> <span class="badge">This phone<\/span>/);
-  assert.match(page, /Not used yet/);
+  assert.match(page, /not used yet/);
 });
 
 test('a phone signs in with its passkey, and the passkey is marked as used', async (t) => {
@@ -169,7 +182,7 @@ test('a phone signs in with its passkey, and the passkey is marked as used', asy
   const [row] = passkeyRows(app);
   assert.equal(row.counter, 7);
   assert.ok(row.last_used_at);
-  assert.match(await p.page('/passkeys'), /Last used \d\d\/\d\d\/\d{4}/);
+  assert.match(await admin.page('/admin/passkeys'), /last used \d\d\/\d\d\/\d{4}/);
 });
 
 test('bad passkey answers are refused and nobody is signed in', async (t) => {
@@ -219,11 +232,11 @@ test('a challenge works only once and only for what it was made for', async (t) 
   assert.deepEqual((await phone().post('/passkey/login', key.assert(opts, origin))).body, { error: 'passkey' });
 
   // A challenge made for adding a passkey can't be used to sign in, and the reverse.
-  const regOpts = (await admin.post('/passkeys/options', { password: PASSWORD })).body;
+  const regOpts = (await admin.post('/admin/passkeys/options', {})).body;
   const cross = await admin.post('/passkey/login', key.assert({ ...regOpts, rpId: regOpts.rp.id }, origin));
   assert.deepEqual(cross.body, { error: 'passkey' });
   await admin.post('/passkey/login/options');
-  const cross2 = await admin.post('/passkeys', createAuthenticator().register(regOpts, origin));
+  const cross2 = await admin.post('/admin/passkeys', createAuthenticator().register(regOpts, origin));
   assert.deepEqual([cross2.status, cross2.body], [400, { error: 'passkey_add' }]);
 });
 
@@ -251,8 +264,9 @@ test('bad passkey attempts count towards the lockout, which also blocks passkey 
   assert.deepEqual((await p.post('/passkey/login', key.assert({ challenge: 'x', rpId: '127.0.0.1' }, origin))).body, { error: 'locked' });
   const pw = await p.req('/login', { method: 'POST', body: new URLSearchParams({ password: PASSWORD }) });
   assert.equal(pw.status, 429);
-  // Adding a passkey is locked too, even with the right password.
-  assert.deepEqual((await admin.post('/passkeys/options', { password: PASSWORD })).body, { error: 'locked' });
+  // The admin password is locked too, even the right one.
+  const adm = await admin.req('/admin/login', { method: 'POST', body: new URLSearchParams({ password: ADMIN_PASSWORD }) });
+  assert.equal(adm.status, 429);
 });
 
 test('a successful passkey sign-in clears earlier failures from that address', async (t) => {
@@ -271,6 +285,7 @@ test('bad registrations are refused and nothing is saved', async (t) => {
   const { app, phone, origin } = await startServer(t);
   const p = phone();
   await p.login();
+  await p.admin();
   const cases = {
     'another website': [{}, 'https://evil.example'],
     'another RP ID': [{ rpId: 'evil.example' }],
@@ -279,12 +294,12 @@ test('bad registrations are refused and nothing is saved', async (t) => {
     'no fingerprint / Face ID check': [{ flags: FLAGS.UP | FLAGS.AT }],
   };
   for (const [name, [regOpts, o = origin]] of Object.entries(cases)) {
-    const opts = (await p.post('/passkeys/options', { password: PASSWORD })).body;
-    const r = await p.post('/passkeys', createAuthenticator().register(opts, o, regOpts));
+    const opts = (await p.post('/admin/passkeys/options', {})).body;
+    const r = await p.post('/admin/passkeys', createAuthenticator().register(opts, o, regOpts));
     assert.deepEqual([r.status, r.body], [400, { error: 'passkey_add' }], name);
   }
-  assert.deepEqual((await p.post('/passkeys', { id: 'x' })).body, { error: 'passkey_add' }, 'no options step');
-  const garbage = await p.req('/passkeys', { method: 'POST', body: '{not json', headers: { 'content-type': 'application/json' } });
+  assert.deepEqual((await p.post('/admin/passkeys', { id: 'x' })).body, { error: 'passkey_add' }, 'no options step');
+  const garbage = await p.req('/admin/passkeys', { method: 'POST', body: '{not json', headers: { 'content-type': 'application/json' } });
   assert.equal(garbage.status, 400);
   assert.equal(passkeyRows(app).length, 0);
   assert.ok(await p.isSignedIn(), 'still signed in with the password');
@@ -314,7 +329,7 @@ test('phone names are cleaned up, numbered when left empty, and shown safely', a
   assert.equal(labels[1], `<b>Ramu's phone</b> ${'x'.repeat(20)}`);
   assert.equal(labels[1].length, 40);
   assert.equal(labels[2], 'Phone 3');
-  const page = await p.page('/passkeys');
+  const page = await p.page('/admin/passkeys');
   assert.match(page, /&lt;b&gt;Ramu&#39;s phone&lt;\/b&gt;/);
   assert.doesNotMatch(page, /<b>Ramu/);
   assert.equal(cleanLabel(null), '');
@@ -330,19 +345,20 @@ test('removing a passkey signs that phone out right away; other phones stay sign
   assert.equal((await passkeyLogin(lost, origin, lostKey)).status, 200);
   const office = phone();
   await office.login();
+  await office.admin();
   const [row] = passkeyRows(app);
 
-  const confirm = await office.page(`/passkeys/${row.id}/remove`);
-  assert.match(confirm, /Remove passkey for “Lost phone”\?/);
-  assert.match(confirm, /That phone will be signed out\./);
-  const res = await office.req(`/passkeys/${row.id}/remove`, { method: 'POST' });
-  assert.equal(res.headers.get('location'), '/passkeys?msg=passkey_removed');
+  const confirm = await office.page(`/admin/passkeys/${row.id}/remove`);
+  assert.match(confirm, /Remove &quot;Lost phone&quot;\?/);
+  assert.match(confirm, /That phone is signed out right away/);
+  const res = await office.req(`/admin/passkeys/${row.id}/remove`, { method: 'POST' });
+  assert.equal(res.headers.get('location'), '/admin/passkeys?done=passkey_removed');
 
   assert.equal(passkeyRows(app).length, 0);
   assert.ok(!(await lost.isSignedIn()), 'the lost phone is signed out');
   assert.ok(!(await admin.isSignedIn()), 'the phone that added it was tied to it too');
   assert.ok(await office.isSignedIn());
-  assert.match(await office.page('/passkeys?msg=passkey_removed'), /Passkey removed\./);
+  assert.match(await office.page('/admin/passkeys?done=passkey_removed'), /Passkey removed\./);
   // And the lost phone can't use the passkey again.
   assert.deepEqual((await passkeyLogin(lost, origin, lostKey)).body, { error: 'passkey_unknown' });
 });
@@ -353,8 +369,8 @@ test('removing this phone’s own passkey warns first, then signs it out', async
   await p.login();
   await addPasskey(p, origin, createAuthenticator());
   const [row] = passkeyRows(app);
-  assert.match(await p.page(`/passkeys/${row.id}/remove`), /This is the phone you are using\. You will be signed out now\./);
-  const res = await p.req(`/passkeys/${row.id}/remove`, { method: 'POST' });
+  assert.match(await p.page(`/admin/passkeys/${row.id}/remove`), /This phone signed in with this passkey, so it will be signed out right away\./);
+  const res = await p.req(`/admin/passkeys/${row.id}/remove`, { method: 'POST' });
   assert.equal(res.headers.get('location'), '/login?msg=passkey_removed');
   assert.ok(!p.jar.has('sm_session'));
   assert.match(await p.page('/login?msg=passkey_removed'), /Passkey removed\./);
@@ -364,9 +380,10 @@ test('removing a passkey that does not exist shows Not found', async (t) => {
   const { phone } = await startServer(t);
   const p = phone();
   await p.login();
+  await p.admin();
   for (const id of ['999', 'abc', '1.5']) {
-    assert.equal((await p.req(`/passkeys/${id}/remove`)).status, 404, id);
-    assert.equal((await p.req(`/passkeys/${id}/remove`, { method: 'POST' })).status, 404, id);
+    assert.equal((await p.req(`/admin/passkeys/${id}/remove`)).status, 404, id);
+    assert.equal((await p.req(`/admin/passkeys/${id}/remove`, { method: 'POST' })).status, 404, id);
   }
 });
 
