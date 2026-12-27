@@ -8,14 +8,16 @@ import { createAuth, parseCookies } from './auth.js';
 import { translator, LANGS, hasKey } from './i18n.js';
 import { createViews } from './views.js';
 import { normalizeReg, isValidReg } from './reg.js';
-import { createBackup, listBackups } from './backup.js';
+import { createBackup, backupInBackground, listBackups } from './backup.js';
+import { createDevices } from './devices.js';
+import { hashFile } from './photo-hash.js';
 
+// Phones convert every photo to JPEG before upload. HEIC (iPhone format) is refused because only Apple
+// browsers can show it.
 const ALLOWED_TYPES = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
-  'image/heic': '.heic',
-  'image/heif': '.heif',
 };
 const PUBLIC_DIR = path.join(import.meta.dirname, '..', 'public');
 
@@ -36,8 +38,15 @@ const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.starts
 const todayIn = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
 
 export function createApp(config) {
-  const db = openDb(config.dbFile, { timeZone: config.timeZone });
+  const db = openDb(config.dbFile, {
+    timeZone: config.timeZone,
+    beforeUpgrade: (conn, from, to) => {
+      const { name } = createBackup(config, { kind: 'before-upgrade', db: conn });
+      console.log(`Upgrading the database (schema ${from} to ${to}); saved a backup first: ${name}`);
+    },
+  });
   const repo = createRepo(db);
+  const identifyDevice = createDevices(repo);
   const auth = createAuth(config);
   const views = createViews(config);
   const app = express();
@@ -117,6 +126,10 @@ export function createApp(config) {
     if (req.method === 'GET') return res.redirect(303, '/login');
     res.status(401).send('Unauthorized');
   });
+  app.use((req, res, next) => {
+    req.deviceId = identifyDevice(req, res);
+    next();
+  });
 
   app.get('/', (req, res) => send(res, views.home(ctx(req))));
   app.get('/logout', (req, res) => send(res, views.signOut(ctx(req))));
@@ -174,7 +187,7 @@ export function createApp(config) {
   const removeFiles = (files) => files.forEach((f) => fs.rm(f.path, { force: true }, () => {}));
 
   app.post('/bills', (req, res) => {
-    upload(req, res, (err) => {
+    upload(req, res, async (err) => {
       const photos = req.files?.photos || [];
       const thumbs = req.files?.thumbs || [];
       const reg = normalizeReg(req.body?.reg);
@@ -207,7 +220,9 @@ export function createApp(config) {
 
       try {
         const { paired, unused } = pairThumbs(photos, thumbs);
-        const id = repo.createBill(reg, billDate || null, todayIn(config.timeZone), paired, clientId);
+        for (const [i, f] of photos.entries()) paired[i].sha256 = await hashFile(f.path);
+        const id = repo.createBill(reg, billDate || null, todayIn(config.timeZone), paired,
+          { clientId, deviceId: req.deviceId });
         removeFiles(unused);
         res.redirect(303, `/bills/${id}?msg=saved`);
       } catch (e) {
@@ -258,12 +273,12 @@ export function createApp(config) {
     if (!isValidReg(reg)) {
       return send(res, views.editBill(ctx(req, { error: 'reg' }), { bill: req.bill, reg }), 400);
     }
-    repo.updateReg(req.bill.id, reg);
+    repo.updateReg(req.bill.id, reg, req.deviceId);
     res.redirect(303, `/bills/${req.bill.id}?msg=updated`);
   });
   app.get('/bills/:id/delete', loadBill, (req, res) => send(res, views.deleteBill(ctx(req), { bill: req.bill })));
   app.post('/bills/:id/delete', loadBill, (req, res) => {
-    repo.deleteBill(req.bill.id);
+    repo.deleteBill(req.bill.id, req.deviceId);
     const remaining = repo.billsForReg(req.bill.reg_no).length;
     res.redirect(303, remaining ? `/cars/${encodeURIComponent(req.bill.reg_no)}?msg=deleted` : '/search?msg=deleted');
   });
@@ -289,9 +304,9 @@ export function createApp(config) {
   app.get('/photos/:id/thumb', sendPhoto(true));
 
   app.get('/backup', (req, res) => send(res, views.backup(ctx(req), { backups: listBackups(config).slice(0, 5) })));
-  app.post('/backup', (req, res) => {
+  app.post('/backup', async (req, res) => {
     try {
-      createBackup(config, { kind: 'manual', db });
+      await backupInBackground(config, 'manual');
       res.redirect(303, '/backup?msg=backup_done');
     } catch (e) {
       console.error('Manual backup failed', e);
@@ -302,6 +317,7 @@ export function createApp(config) {
   app.use((req, res) => send(res, views.notFound(ctx(req)), 404));
 
   app.db = db;
+  app.repo = repo;
   app.close = () => db.close();
   return app;
 }

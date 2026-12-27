@@ -1,5 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -251,7 +253,7 @@ test('sign out asks first: the confirm page does not sign out', async () => {
   const page = await req('/logout');
   assert.equal(page.status, 200);
   assert.match(await page.text(), /<form method="post" action="\/logout"/);
-  assert.equal(page.headers.get('set-cookie'), null);
+  assert.doesNotMatch(page.headers.get('set-cookie') ?? '', /sm_session/);
   assert.equal((await req('/')).status, 200);
 });
 
@@ -283,13 +285,64 @@ test('the same upload sent twice (a retry) is saved only once', async () => {
   assert.equal(billId(await send()), first);
   await new Promise((r) => setTimeout(r, 100)); // leftover uploads are removed in the background
   assert.equal(files(), before, 'photos from the repeat are not kept');
-  const n = app.db.prepare("SELECT COUNT(*) AS n FROM bills WHERE reg_no = 'UP16CD0001'").get().n;
+  const n = app.db.prepare("SELECT COUNT(*) AS n FROM bills b JOIN cars c ON c.id = b.car_id WHERE c.reg_no = 'UP16CD0001'").get().n;
   assert.equal(n, 1);
 });
 
 test('edit page shows the current number', async () => {
   const id = billId(await addBill('HR26ED0002'));
   assert.match(await (await req(`/bills/${id}/edit`)).text(), /value="HR26ED0002"/);
+});
+
+test('iPhone HEIC photos are refused (most browsers cannot show them)', async () => {
+  const res = await addBill('TN09TH0005', {
+    photos: 0,
+    extra: (fd) => fd.append('photos', new Blob([JPEG], { type: 'image/heic' }), 'IMG_0001.HEIC'),
+  });
+  assert.match(res.headers.get('location'), /error=photo_type/);
+});
+
+test('saved photos get a fingerprint, and bills record which phone added, edited and deleted them', async () => {
+  const visit = await req('/');
+  const device = visit.headers.get('set-cookie').match(/sm_dev=[\w-]+/)[0];
+  const asPhone = (p, opts = {}) => req(p, { ...opts, headers: { cookie: `${cookie}; ${device}` } });
+
+  const fd = new FormData();
+  fd.append('reg', 'GA07FP0001');
+  fd.append('photos', new Blob([JPEG], { type: 'image/jpeg' }), 'p.jpg');
+  const id = billId(await asPhone('/bills', { method: 'POST', body: fd }));
+  await asPhone(`/bills/${id}/edit`, { method: 'POST', body: new URLSearchParams({ reg: 'GA07FP0002' }) });
+  await asPhone(`/bills/${id}/delete`, { method: 'POST' });
+
+  const devId = app.db.prepare('SELECT MAX(id) AS id FROM devices').get().id;
+  const bill = app.db.prepare('SELECT created_by, updated_by, deleted_by FROM bills WHERE id = ?').get(id);
+  assert.deepEqual({ ...bill }, { created_by: devId, updated_by: devId, deleted_by: devId });
+  const { sha256 } = app.db.prepare('SELECT sha256 FROM photos WHERE bill_id = ?').get(id);
+  assert.equal(sha256, crypto.createHash('sha256').update(JPEG).digest('hex'));
+});
+
+test('upgrading an existing database saves a backup first', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-upg-'));
+  try {
+    const cfg = loadConfig({ DATA_DIR: root, APP_PASSWORD: 'correct-horse' });
+    fs.mkdirSync(path.dirname(cfg.dbFile), { recursive: true });
+    const old = new DatabaseSync(cfg.dbFile);
+    old.exec(`CREATE TABLE bills (id INTEGER PRIMARY KEY AUTOINCREMENT, reg_no TEXT NOT NULL, bill_date TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT, deleted_at TEXT, source TEXT NOT NULL DEFAULT 'manual');
+      CREATE TABLE photos (id INTEGER PRIMARY KEY AUTOINCREMENT, bill_id INTEGER NOT NULL, position INTEGER NOT NULL,
+      file_path TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL);
+      INSERT INTO bills (reg_no, created_at) VALUES ('MH12AB1234', '2026-01-01T00:00:00.000Z');`);
+    old.close();
+    const upgraded = createApp(cfg);
+    upgraded.close();
+    const [backup] = fs.readdirSync(path.join(cfg.backupDir, 'snapshots'));
+    assert.match(backup, /-before-upgrade\.db$/);
+    const snap = new DatabaseSync(path.join(cfg.backupDir, 'snapshots', backup), { readOnly: true });
+    assert.equal(snap.prepare('SELECT reg_no FROM bills').get().reg_no, 'MH12AB1234', 'backup has the old layout');
+    snap.close();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // Runs last: it locks this address out of signing in.

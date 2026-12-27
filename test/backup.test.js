@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { openDb, createRepo } from '../src/db.js';
 import {
   createBackup, listBackups, verifyBackup, restoreBackup, startBackupSchedule, touchHeartbeat, clearHeartbeat,
+  backupIfDue, backupInBackground,
 } from '../src/backup.js';
 
 let dir, config;
@@ -38,7 +39,7 @@ function addBill(reg, name) {
 const billRegs = () => {
   const db = openDb(config.dbFile);
   try {
-    return db.prepare('SELECT reg_no FROM bills ORDER BY id').all().map((r) => r.reg_no);
+    return db.prepare('SELECT c.reg_no FROM bills b JOIN cars c ON c.id = b.car_id ORDER BY b.id').all().map((r) => r.reg_no);
   } finally {
     db.close();
   }
@@ -98,6 +99,23 @@ test('old backups are pruned beyond BACKUP_KEEP, newest kept', () => {
   assert.equal(listBackups(config)[0].takenAt, '2026-12-26 15:30');
 });
 
+test('a run of pre-upgrade backups (e.g. a failing upgrade restarting) never removes regular backups', () => {
+  addBill('MH12AB1234', 'a');
+  const regular = [];
+  for (let i = 0; i < 3; i++) {
+    regular.push(createBackup(config, { kind: 'auto' }).name);
+    nextSecond();
+  }
+  for (let i = 0; i < 8; i++) {
+    createBackup(config, { kind: 'before-upgrade' });
+    nextSecond();
+  }
+  const kinds = listBackups(config).map((b) => b.kind);
+  assert.equal(kinds.filter((k) => k === 'before-upgrade').length, 5);
+  assert.deepEqual(listBackups(config).filter((b) => b.kind === 'auto').map((b) => b.name), regular.reverse());
+  assert.equal(verifyBackup(config).name, regular[0], '"latest" means the newest regular backup');
+});
+
 test('restore brings back the database and deleted photos, saving the current state first', () => {
   addBill('MH12AB1234', 'a');
   const good = createBackup(config).name;
@@ -153,25 +171,48 @@ test('restore rejects missing and damaged backups without touching the database'
   assert.deepEqual(billRegs(), ['MH12AB1234']);
 });
 
-test('the schedule backs up once a day after the set hour, using the open connection', () => {
+test('the daily backup runs once, after the set hour', async () => {
   addBill('MH12AB1234', 'a');
-  const db = openDb(config.dbFile);
   const log = { log() {}, error(...a) { throw new Error(a.join(' ')); } };
-  try {
-    // 10:00 UTC is 15:30 in India, after the 02:00 backup hour.
-    startBackupSchedule(config, db, log)();
-    startBackupSchedule(config, db, log)();
-    assert.deepEqual(listBackups(config).map((b) => b.kind), ['auto']);
-    assert.ok(fs.existsSync(path.join(config.dataDir, '.server-heartbeat')));
+  const run = async (cfg, kind) => createBackup(cfg, { kind });
+  // 10:00 UTC is 15:30 in India, after the 02:00 backup hour.
+  assert.equal((await backupIfDue(config, log, run)).name.endsWith('-auto.db'), true);
+  assert.equal(await backupIfDue(config, log, run), null);
+  assert.deepEqual(listBackups(config).map((b) => b.kind), ['auto']);
 
-    fs.rmSync(path.join(config.backupDir, 'snapshots'), { recursive: true });
-    startBackupSchedule({ ...config, backupHour: 23 }, db, log)();
-    assert.deepEqual(listBackups(config), []);
-    startBackupSchedule({ ...config, backupHour: null }, db, log)();
-    assert.deepEqual(listBackups(config), []);
-  } finally {
-    db.close();
-  }
+  fs.rmSync(path.join(config.backupDir, 'snapshots'), { recursive: true });
+  assert.equal(await backupIfDue({ ...config, backupHour: 23 }, log, run), null);
+  assert.deepEqual(listBackups(config), []);
+});
+
+test('the schedule marks the app as running and can be switched off', () => {
+  startBackupSchedule({ ...config, backupHour: 23 }, { log() {}, error() {} })();
+  assert.ok(fs.existsSync(path.join(config.dataDir, '.server-heartbeat')));
+  fs.rmSync(path.join(config.dataDir, '.server-heartbeat'));
+  startBackupSchedule({ ...config, backupHour: null })();
+  assert.ok(!fs.existsSync(path.join(config.dataDir, '.server-heartbeat')));
+});
+
+test('a background backup runs on another thread; asking twice at once shares one backup', async () => {
+  mock.timers.reset();
+  addBill('MH12AB1234', 'a');
+  const [a, b] = await Promise.all([backupInBackground(config, 'manual'), backupInBackground(config, 'manual')]);
+  assert.equal(a.name, b.name);
+  assert.equal(a.photosCopied, 2);
+  assert.deepEqual(listBackups(config).map((x) => x.kind), ['manual']);
+  assert.equal(verifyBackup(config).missingPhotos.length, 0);
+  await assert.rejects(backupInBackground({ ...config, dbFile: path.join(dir, 'nope', 'x.db') }, 'manual'));
+});
+
+test('an interrupted backup never shows up as a finished one', () => {
+  addBill('MH12AB1234', 'a');
+  fs.mkdirSync(path.join(config.backupDir, 'snapshots'), { recursive: true });
+  fs.writeFileSync(path.join(config.backupDir, 'snapshots', 'shree-motors-20261226-150000-auto.db.partial'), 'half');
+  assert.deepEqual(listBackups(config), []);
+  const r = createBackup(config, { kind: 'manual' });
+  assert.deepEqual(fs.readdirSync(path.join(config.backupDir, 'snapshots')).filter((f) => f.endsWith('.partial')),
+    ['shree-motors-20261226-150000-auto.db.partial']);
+  assert.ok(r.name.endsWith('-manual.db'));
 });
 
 test('command line: create, list, verify, restore', () => {

@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
+const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
+
 // Minutes ahead of UTC for a time zone right now, e.g. 330 for Asia/Kolkata.
 function utcOffsetMinutes(timeZone) {
   const name = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' })
@@ -15,89 +17,214 @@ function addColumnIfMissing(db, table, column, type) {
   return true;
 }
 
-export function openDb(file, { timeZone = 'Asia/Kolkata' } = {}) {
-  const db = new DatabaseSync(file);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    CREATE TABLE IF NOT EXISTS bills (
-      id          INTEGER PRIMARY KEY AUTOINCREMENT,
-      reg_no      TEXT NOT NULL,
-      bill_date   TEXT,
-      created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-      updated_at  TEXT,
-      deleted_at  TEXT,
-      source      TEXT NOT NULL DEFAULT 'manual'
+// Letters and digits that are easy to mix up on a number plate count as the same when searching.
+// cars.reg_fuzzy stores this form; changing the list needs a migration that recomputes it.
+const CONFUSABLE = [['O', '0'], ['I', '1'], ['B', '8']];
+export const fuzzyReg = (reg) => CONFUSABLE.reduce((s, [a, b]) => s.replaceAll(a, b), reg);
+const fuzzySql = (col) => CONFUSABLE.reduce((s, [a, b]) => `REPLACE(${s}, '${a}', '${b}')`, col);
+
+// Schema upgrades, applied in order; PRAGMA user_version records how many have run.
+// Never edit one that has shipped: add a new one at the end.
+const MIGRATIONS = [
+  // 1. Schema from before versioning. Tolerates databases that already have some or all of it.
+  (db, { timeZone }) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS bills (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        reg_no      TEXT NOT NULL,
+        bill_date   TEXT,
+        created_at  TEXT NOT NULL DEFAULT (${NOW}),
+        updated_at  TEXT,
+        deleted_at  TEXT,
+        source      TEXT NOT NULL DEFAULT 'manual'
+      );
+      CREATE INDEX IF NOT EXISTS idx_bills_reg ON bills(reg_no);
+      CREATE TABLE IF NOT EXISTS photos (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        bill_id    INTEGER NOT NULL REFERENCES bills(id),
+        position   INTEGER NOT NULL,
+        file_path  TEXT NOT NULL,
+        mime_type  TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_photos_bill ON photos(bill_id);
+    `);
+    addColumnIfMissing(db, 'photos', 'thumb_path', 'TEXT');
+    addColumnIfMissing(db, 'bills', 'client_id', 'TEXT');
+    // Upload date in the workshop's time zone, so bills uploaded after midnight IST aren't dated the day before.
+    if (addColumnIfMissing(db, 'bills', 'upload_date', 'TEXT')) {
+      db.prepare('UPDATE bills SET upload_date = date(created_at, ?) WHERE upload_date IS NULL')
+        .run(`${utcOffsetMinutes(timeZone)} minutes`);
+    }
+  },
+
+  // 2. One row per browser that has signed in, so changes can be traced to a phone.
+  //    Passkeys and staff logins can later point at these rows.
+  (db) => db.exec(`
+    CREATE TABLE devices (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      token_hash   TEXT NOT NULL UNIQUE,
+      label        TEXT NOT NULL,
+      user_agent   TEXT,
+      created_at   TEXT NOT NULL DEFAULT (${NOW}),
+      last_seen_at TEXT NOT NULL DEFAULT (${NOW})
     );
-    CREATE INDEX IF NOT EXISTS idx_bills_reg ON bills(reg_no);
-    CREATE TABLE IF NOT EXISTS photos (
+  `),
+
+  // 3. Cars become their own rows (customer details and reminders will hang off them), and bills record
+  //    which device created, edited or deleted them. SQLite can't add NOT NULL/foreign-key columns in place,
+  //    so bills is rebuilt with the same ids.
+  (db) => db.exec(`
+    CREATE TABLE cars (
       id         INTEGER PRIMARY KEY AUTOINCREMENT,
-      bill_id    INTEGER NOT NULL REFERENCES bills(id),
-      position   INTEGER NOT NULL,
-      file_path  TEXT NOT NULL,
-      mime_type  TEXT NOT NULL,
-      size_bytes INTEGER NOT NULL
+      reg_no     TEXT NOT NULL UNIQUE,
+      reg_fuzzy  TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (${NOW})
     );
-    CREATE INDEX IF NOT EXISTS idx_photos_bill ON photos(bill_id);
-  `);
-  addColumnIfMissing(db, 'photos', 'thumb_path', 'TEXT');
-  // Random id the phone sends with each new bill, so a retried upload doesn't save the bill twice.
-  addColumnIfMissing(db, 'bills', 'client_id', 'TEXT');
-  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_bills_client_id ON bills(client_id) WHERE client_id IS NOT NULL');
-  // Upload date in the workshop's time zone, so bills uploaded after midnight IST aren't dated the day before.
-  if (addColumnIfMissing(db, 'bills', 'upload_date', 'TEXT')) {
-    db.prepare(`UPDATE bills SET upload_date = date(created_at, ?) WHERE upload_date IS NULL`)
-      .run(`${utcOffsetMinutes(timeZone)} minutes`);
+    INSERT INTO cars (reg_no, reg_fuzzy, created_at)
+      SELECT reg_no, ${fuzzySql('reg_no')}, MIN(created_at) FROM bills GROUP BY reg_no ORDER BY MIN(id);
+
+    CREATE TABLE bills_new (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      car_id      INTEGER NOT NULL REFERENCES cars(id),
+      bill_date   TEXT,
+      upload_date TEXT NOT NULL,
+      source      TEXT NOT NULL DEFAULT 'manual',
+      client_id   TEXT,
+      created_at  TEXT NOT NULL DEFAULT (${NOW}),
+      created_by  INTEGER REFERENCES devices(id),
+      updated_at  TEXT,
+      updated_by  INTEGER REFERENCES devices(id),
+      deleted_at  TEXT,
+      deleted_by  INTEGER REFERENCES devices(id)
+    );
+    INSERT INTO bills_new (id, car_id, bill_date, upload_date, source, client_id, created_at, updated_at, deleted_at)
+      SELECT b.id, c.id, b.bill_date, COALESCE(b.upload_date, date(b.created_at)), b.source, b.client_id,
+        b.created_at, b.updated_at, b.deleted_at
+      FROM bills b JOIN cars c ON c.reg_no = b.reg_no;
+    DROP TABLE bills;
+    ALTER TABLE bills_new RENAME TO bills;
+
+    CREATE INDEX idx_bills_car ON bills(car_id);
+    CREATE UNIQUE INDEX idx_bills_client_id ON bills(client_id) WHERE client_id IS NOT NULL;
+    -- "Recently added" list without sorting every bill.
+    CREATE INDEX idx_bills_recent ON bills(created_at DESC, id DESC) WHERE deleted_at IS NULL;
+  `),
+
+  // 4. Fingerprint of each stored photo, to spot the same file being imported twice.
+  (db) => db.exec(`
+    ALTER TABLE photos ADD COLUMN sha256 TEXT;
+    CREATE INDEX idx_photos_sha256 ON photos(sha256);
+  `),
+];
+
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+const hasTable = (db, name) =>
+  Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+
+function migrate(db, { timeZone, beforeUpgrade }) {
+  const from = db.prepare('PRAGMA user_version').get().user_version;
+  if (from > SCHEMA_VERSION) {
+    throw new Error(`The database is from a newer version of the app (schema ${from}, this app knows ${SCHEMA_VERSION}). `
+      + 'Run the newer version, or restore a backup taken before the upgrade.');
+  }
+  if (from === SCHEMA_VERSION) return;
+  if (hasTable(db, 'bills')) beforeUpgrade?.(db, from, SCHEMA_VERSION);
+
+  // Foreign keys are off while tables are rebuilt and checked before committing.
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (let v = from; v < SCHEMA_VERSION; v++) {
+      MIGRATIONS[v](db, { timeZone });
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+    }
+    const broken = db.prepare('PRAGMA foreign_key_check').all();
+    if (broken.length) throw new Error(`Upgrade left ${broken.length} broken links, e.g. ${JSON.stringify(broken[0])}`);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+// beforeUpgrade(db, fromVersion, toVersion) runs before an existing database is upgraded (e.g. to back it up).
+export function openDb(file, { timeZone = 'Asia/Kolkata', beforeUpgrade } = {}) {
+  const db = new DatabaseSync(file);
+  try {
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+    `);
+    migrate(db, { timeZone, beforeUpgrade });
+  } catch (err) {
+    db.close();
+    throw err;
   }
   return db;
 }
 
 // Bills sort by bill date when given, otherwise by upload date.
 const SORT_DATE = `COALESCE(b.bill_date, b.upload_date)`;
-const BILL_COLUMNS = `b.id, b.reg_no, b.bill_date, b.upload_date, b.created_at,
+const BILLS = `bills b JOIN cars c ON c.id = b.car_id`;
+const BILL_COLUMNS = `b.id, c.reg_no, b.bill_date, b.upload_date, b.created_at,
   (SELECT COUNT(*) FROM photos p WHERE p.bill_id = b.id) AS photo_count,
   (SELECT p.id FROM photos p WHERE p.bill_id = b.id ORDER BY p.position LIMIT 1) AS first_photo_id`;
 
-// Letters and digits that are easy to mix up on a number plate count as the same when searching.
-const CONFUSABLE = [['O', '0'], ['I', '1'], ['B', '8']];
-export const fuzzyReg = (reg) => CONFUSABLE.reduce((s, [a, b]) => s.replaceAll(a, b), reg);
-const fuzzySql = (col) => CONFUSABLE.reduce((s, [a, b]) => `REPLACE(${s}, '${a}', '${b}')`, col);
-
 export function createRepo(db) {
   const q = {
-    insertBill: db.prepare('INSERT INTO bills (reg_no, bill_date, upload_date, client_id) VALUES (?, ?, ?, ?)'),
-    byClientId: db.prepare('SELECT id FROM bills WHERE client_id = ?'),
-    insertPhoto: db.prepare(
-      'INSERT INTO photos (bill_id, position, file_path, mime_type, size_bytes, thumb_path) VALUES (?, ?, ?, ?, ?, ?)'
+    insertCar: db.prepare('INSERT INTO cars (reg_no, reg_fuzzy) VALUES (?, ?) ON CONFLICT(reg_no) DO NOTHING'),
+    carId: db.prepare('SELECT id FROM cars WHERE reg_no = ?'),
+    insertBill: db.prepare(
+      'INSERT INTO bills (car_id, bill_date, upload_date, client_id, created_by) VALUES (?, ?, ?, ?, ?)'
     ),
-    getBill: db.prepare(`SELECT ${BILL_COLUMNS} FROM bills b WHERE b.id = ? AND b.deleted_at IS NULL`),
+    byClientId: db.prepare('SELECT id FROM bills WHERE client_id = ?'),
+    insertPhoto: db.prepare(`INSERT INTO photos (bill_id, position, file_path, mime_type, size_bytes, thumb_path, sha256)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`),
+    getBill: db.prepare(`SELECT ${BILL_COLUMNS} FROM ${BILLS} WHERE b.id = ? AND b.deleted_at IS NULL`),
     billPhotos: db.prepare('SELECT id, position FROM photos WHERE bill_id = ? ORDER BY position'),
     getPhoto: db.prepare(`SELECT p.id, p.file_path, p.thumb_path, p.mime_type FROM photos p
       JOIN bills b ON b.id = p.bill_id WHERE p.id = ? AND b.deleted_at IS NULL`),
-    billsForReg: db.prepare(`SELECT ${BILL_COLUMNS} FROM bills b
-      WHERE b.reg_no = ? AND b.deleted_at IS NULL ORDER BY ${SORT_DATE} DESC, b.id DESC`),
-    carsMatching: db.prepare(`SELECT b.reg_no, COUNT(*) AS bill_count, MAX(${SORT_DATE}) AS last_date,
-        CASE WHEN b.reg_no = :q THEN 0 WHEN ${fuzzySql('b.reg_no')} LIKE :ends THEN 1 ELSE 2 END AS rank
-      FROM bills b WHERE b.deleted_at IS NULL AND ${fuzzySql('b.reg_no')} LIKE :contains
-      GROUP BY b.reg_no ORDER BY rank, last_date DESC LIMIT 50`),
-    recent: db.prepare(`SELECT ${BILL_COLUMNS} FROM bills b WHERE b.deleted_at IS NULL
+    billsForReg: db.prepare(`SELECT ${BILL_COLUMNS} FROM ${BILLS}
+      WHERE c.reg_no = ? AND b.deleted_at IS NULL ORDER BY ${SORT_DATE} DESC, b.id DESC`),
+    carsMatching: db.prepare(`SELECT c.reg_no, COUNT(*) AS bill_count, MAX(${SORT_DATE}) AS last_date,
+        CASE WHEN c.reg_no = :q THEN 0 WHEN c.reg_fuzzy LIKE :ends THEN 1 ELSE 2 END AS rank
+      FROM ${BILLS} WHERE b.deleted_at IS NULL AND c.reg_fuzzy LIKE :contains
+      GROUP BY c.id ORDER BY rank, last_date DESC LIMIT 50`),
+    recent: db.prepare(`SELECT ${BILL_COLUMNS} FROM ${BILLS} WHERE b.deleted_at IS NULL
       ORDER BY b.created_at DESC, b.id DESC LIMIT ?`),
-    sameDay: db.prepare(`SELECT COUNT(*) AS n FROM bills b
-      WHERE b.reg_no = ? AND b.deleted_at IS NULL AND ${SORT_DATE} = ?`),
-    updateReg: db.prepare(`UPDATE bills SET reg_no = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    sameDay: db.prepare(`SELECT COUNT(*) AS n FROM ${BILLS}
+      WHERE c.reg_no = ? AND b.deleted_at IS NULL AND ${SORT_DATE} = ?`),
+    updateCar: db.prepare(`UPDATE bills SET car_id = ?, updated_at = ${NOW}, updated_by = ?
       WHERE id = ? AND deleted_at IS NULL`),
-    softDelete: db.prepare(`UPDATE bills SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-      WHERE id = ? AND deleted_at IS NULL`),
+    softDelete: db.prepare(`UPDATE bills SET deleted_at = ${NOW}, deleted_by = ? WHERE id = ? AND deleted_at IS NULL`),
+    photosWithoutHash: db.prepare(
+      'SELECT id, file_path FROM photos WHERE sha256 IS NULL AND id > ? ORDER BY id LIMIT ?'
+    ),
+    setPhotoHash: db.prepare('UPDATE photos SET sha256 = ? WHERE id = ?'),
+    insertDevice: db.prepare('INSERT INTO devices (token_hash, label, user_agent) VALUES (?, ?, ?)'),
+    deviceByToken: db.prepare('SELECT id, last_seen_at FROM devices WHERE token_hash = ?'),
+    deviceSeen: db.prepare(`UPDATE devices SET last_seen_at = ${NOW} WHERE id = ?`),
+  };
+
+  const carIdFor = (reg) => {
+    q.insertCar.run(reg, fuzzyReg(reg));
+    return q.carId.get(reg).id;
   };
 
   return {
-    createBill(regNo, billDate, uploadDate, photos, clientId = null) {
+    // opts: clientId (random id from the phone, so a retried upload isn't saved twice), deviceId.
+    createBill(regNo, billDate, uploadDate, photos, { clientId = null, deviceId = null } = {}) {
       db.exec('BEGIN');
       try {
-        const { lastInsertRowid } = q.insertBill.run(regNo, billDate || null, uploadDate, clientId);
+        const { lastInsertRowid } = q.insertBill.run(carIdFor(regNo), billDate || null, uploadDate, clientId, deviceId);
         const billId = Number(lastInsertRowid);
-        photos.forEach((p, i) =>
-          q.insertPhoto.run(billId, i + 1, p.filePath, p.mimeType, p.size, p.thumbPath ?? null));
+        photos.forEach((p, i) => q.insertPhoto.run(
+          billId, i + 1, p.filePath, p.mimeType, p.size, p.thumbPath ?? null, p.sha256 ?? null));
         db.exec('COMMIT');
         return billId;
       } catch (err) {
@@ -120,7 +247,24 @@ export function createRepo(db) {
     },
     recentBills: (limit = 10) => q.recent.all(limit),
     countSameDay: (reg, date) => q.sameDay.get(reg, date).n,
-    updateReg: (id, reg) => q.updateReg.run(reg, id).changes > 0,
-    deleteBill: (id) => q.softDelete.run(id).changes > 0,
+    // Moves the bill to the car with this number (created if new).
+    updateReg(id, reg, deviceId = null) {
+      db.exec('BEGIN');
+      try {
+        const changed = q.updateCar.run(carIdFor(reg), deviceId, id).changes > 0;
+        db.exec(changed ? 'COMMIT' : 'ROLLBACK');
+        return changed;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
+    deleteBill: (id, deviceId = null) => q.softDelete.run(deviceId, id).changes > 0,
+    photosWithoutHash: (afterId = 0, limit = 100) => q.photosWithoutHash.all(afterId, limit),
+    setPhotoHash: (id, sha256) => q.setPhotoHash.run(sha256, id),
+    addDevice: (tokenHash, label, userAgent) =>
+      Number(q.insertDevice.run(tokenHash, label, userAgent ?? null).lastInsertRowid),
+    deviceByToken: (tokenHash) => q.deviceByToken.get(tokenHash),
+    deviceSeen: (id) => q.deviceSeen.run(id),
   };
 }

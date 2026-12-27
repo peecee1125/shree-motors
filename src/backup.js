@@ -5,11 +5,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 
 const SNAPSHOT_RE = /^shree-motors-(\d{8})-(\d{6})-([a-z-]+)\.db$/;
 const HEARTBEAT = '.server-heartbeat';
 const HEARTBEAT_FRESH_MS = 90 * 1000;
-const KEEP_BEFORE_RESTORE = 5;
+// Safety copies taken before a restore or a database upgrade. Each kind keeps its own few, so a run of them
+// (e.g. an upgrade that fails and the container restarting) can never push out the regular backups.
+const SAFETY_KINDS = ['before-restore', 'before-upgrade'];
+const KEEP_SAFETY = 5;
 
 const snapshotsDir = (config) => path.join(config.backupDir, 'snapshots');
 const photoMirror = (config) => path.join(config.backupDir, 'photos');
@@ -71,9 +75,11 @@ export function listBackups(config) {
 
 function prune(config) {
   const all = listBackups(config);
-  const regular = all.filter((b) => b.kind !== 'before-restore');
-  const safety = all.filter((b) => b.kind === 'before-restore');
-  const remove = [...regular.slice(config.backupKeep), ...safety.slice(KEEP_BEFORE_RESTORE)];
+  const regular = all.filter((b) => !SAFETY_KINDS.includes(b.kind));
+  const remove = [
+    ...regular.slice(config.backupKeep),
+    ...SAFETY_KINDS.flatMap((kind) => all.filter((b) => b.kind === kind).slice(KEEP_SAFETY)),
+  ];
   for (const b of remove) fs.rmSync(path.join(snapshotsDir(config), b.name), { force: true });
   return remove.length;
 }
@@ -90,10 +96,15 @@ export function createBackup(config, { kind = 'manual', db } = {}) {
   // Copy photos first: a database snapshot should never point at photos the backup doesn't have.
   const photos = mirror(config.photosDir, photoMirror(config));
   const conn = db ?? new DatabaseSync(config.dbFile, { readOnly: true });
+  // Written under another name first, so a backup cut short (e.g. the app stopping) never looks complete.
+  const partial = `${target}.partial`;
   try {
-    conn.prepare('VACUUM INTO ?').run(target);
+    fs.rmSync(partial, { force: true });
+    conn.prepare('VACUUM INTO ?').run(partial);
+    fs.renameSync(partial, target);
   } finally {
     if (!db) conn.close();
+    fs.rmSync(partial, { force: true });
   }
   const pruned = prune(config);
   return { name, photosCopied: photos.copied, photoBytes: photos.bytes, pruned };
@@ -133,7 +144,7 @@ export function verifyBackup(config, name = 'latest') {
 
 function resolveSnapshot(config, name) {
   const all = listBackups(config);
-  const snap = name === 'latest' ? all.find((b) => b.kind !== 'before-restore') : all.find((b) => b.name === name);
+  const snap = name === 'latest' ? all.find((b) => !SAFETY_KINDS.includes(b.kind)) : all.find((b) => b.name === name);
   if (!snap) throw new Error(name === 'latest' ? 'No backups found' : `Backup not found: ${name}`);
   return snap;
 }
@@ -178,20 +189,54 @@ export function restoreBackup(config, name = 'latest', { force = false } = {}) {
   return { restored: snap.name, bills, photosCopied: photos.copied, safetyBackup: safety, missingPhotos: missing };
 }
 
-// Takes one automatic backup per day, at or after `backupHour` (workshop time).
-export function startBackupSchedule(config, db, log = console) {
+let running = null;
+
+// Same as createBackup, on a separate thread so the app keeps answering while photos are copied.
+// Only one backup runs at a time; asking again while one is running waits for that one.
+export function backupInBackground(config, kind = 'manual') {
+  if (running) return running;
+  const { photosDir, backupDir, dbFile, timeZone, backupKeep } = config;
+  running = new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./backup-worker.js', import.meta.url), {
+      workerData: { config: { photosDir, backupDir, dbFile, timeZone, backupKeep }, kind },
+    });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', (code) => reject(new Error(`Backup stopped unexpectedly (exit code ${code})`)));
+  }).finally(() => {
+    running = null;
+  });
+  return running;
+}
+
+// Takes the day's automatic backup if it's due (at or after `backupHour`, workshop time) and not done yet.
+export async function backupIfDue(config, log = console, run = backupInBackground) {
+  const now = stamp(config.timeZone);
+  if (Number(now.slice(9, 11)) < config.backupHour) return null;
+  if (listBackups(config).some((b) => b.kind === 'auto' && b.name.includes(`-${now.slice(0, 8)}-`))) return null;
+  const r = await run(config, 'auto');
+  log.log(`Automatic backup ${r.name} (${r.photosCopied} new photos)`);
+  return r;
+}
+
+// Checks every minute (and marks the app as running for `backup restore`); returns a function that stops it.
+export function startBackupSchedule(config, log = console) {
   if (config.backupHour === null) return () => {};
-  const tick = () => {
+  let busy = false;
+  const tick = async () => {
     try {
       touchHeartbeat(config);
-      const today = stamp(config.timeZone).slice(0, 8);
-      const hour = Number(stamp(config.timeZone).slice(9, 11));
-      if (hour < config.backupHour) return;
-      if (listBackups(config).some((b) => b.kind === 'auto' && b.name.includes(`-${today}-`))) return;
-      const r = createBackup(config, { kind: 'auto', db });
-      log.log(`Automatic backup ${r.name} (${r.photosCopied} new photos)`);
+    } catch (err) {
+      log.error('Cannot write the heartbeat file', err);
+    }
+    if (busy) return;
+    busy = true;
+    try {
+      await backupIfDue(config, log);
     } catch (err) {
       log.error('Automatic backup failed', err);
+    } finally {
+      busy = false;
     }
   };
   tick();
