@@ -24,12 +24,19 @@ export function parseCookies(header = '') {
 }
 
 /**
- * Sessions are signed cookies: base64url(JSON {exp, pk?}).HMAC.
+ * Sessions are signed cookies: base64url(JSON {exp, iat, d?, pk?}).HMAC.
  * - Password sessions are signed with a key that includes the password, so changing the password signs them out.
  * - Passkey sessions (pk = passkeys.id) use a key without the password, and stay valid only while that
  *   passkey exists, so removing a phone's passkey signs that phone out right away.
+ * - d is the device that signed in (devices.id). Signing a device out in Admin ends its sessions issued before then.
+ *
+ * deviceFor(req, res) returns the device id for a request (registering it if new); currentDevice(req) only looks it up;
+ * signedOutAt(d) is when that device was signed out (ISO) or null. Sessions from before devices were recorded have no
+ * d: they are checked against the browser's own device instead.
  */
-export function createAuth(config, { passkeyExists = () => false } = {}) {
+export function createAuth(config, {
+  passkeyExists = () => false, deviceFor = () => null, currentDevice = () => null, signedOutAt = () => null,
+} = {}) {
   const passwordKey = sha256(`${config.sessionSecret}:${config.password}`);
   const passkeyKey = sha256(`${config.sessionSecret}:passkey`);
   const sign = (key, payload) => crypto.createHmac('sha256', key).update(payload).digest('base64url');
@@ -41,14 +48,16 @@ export function createAuth(config, { passkeyExists = () => false } = {}) {
     if (now - global.first > LOCK_MS) global = { count: 0, first: now };
   }
 
-  function issueToken(pk) {
-    const data = { exp: Date.now() + config.sessionDays * 86400000 };
+  function issueToken(pk, d) {
+    const now = Date.now();
+    const data = { exp: now + config.sessionDays * 86400000, iat: now };
+    if (d) data.d = d;
     if (pk) data.pk = pk;
     const payload = Buffer.from(JSON.stringify(data)).toString('base64url');
     return `${payload}.${sign(pk ? passkeyKey : passwordKey, payload)}`;
   }
 
-  function verifyToken(token) {
+  function verifyToken(token, req) {
     if (typeof token !== 'string') return null;
     const [payload, sig, extra] = token.split('.');
     if (!payload || !sig || extra !== undefined) return null;
@@ -59,13 +68,19 @@ export function createAuth(config, { passkeyExists = () => false } = {}) {
       return null;
     }
     if (!data || typeof data !== 'object') return null;
-    const pk = data.pk;
+    const { pk, d } = data;
     if (pk !== undefined && !Number.isSafeInteger(pk)) return null;
+    if (d !== undefined && !Number.isSafeInteger(d)) return null;
     const expected = sign(pk ? passkeyKey : passwordKey, payload);
     if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     if (!(data.exp > Date.now())) return null;
     if (pk && !passkeyExists(pk)) return null;
-    return pk ? { pk } : {};
+    const device = d ?? currentDevice(req);
+    if (device) {
+      const out = signedOutAt(device);
+      if (out && Date.parse(out) >= (Number(data.iat) || 0)) return null;
+    }
+    return { ...(pk && { pk }), ...(d && { d }) };
   }
 
   function cookieAttrs(req, maxAgeSec) {
@@ -82,9 +97,9 @@ export function createAuth(config, { passkeyExists = () => false } = {}) {
   }
 
   return {
-    /** The signed-in session ({} for password, {pk} for passkey), or null. */
-    session: (req) => verifyToken(parseCookies(req.headers.cookie)[COOKIE]),
-    isLoggedIn: (req) => verifyToken(parseCookies(req.headers.cookie)[COOKIE]) !== null,
+    /** The signed-in session ({d?} for password, {d?, pk} for passkey), or null. */
+    session: (req) => verifyToken(parseCookies(req.headers.cookie)[COOKIE], req),
+    isLoggedIn: (req) => verifyToken(parseCookies(req.headers.cookie)[COOKIE], req) !== null,
 
     isLockedOut(ip) {
       prune();
@@ -102,7 +117,8 @@ export function createAuth(config, { passkeyExists = () => false } = {}) {
     },
 
     login(req, res, { pk } = {}) {
-      res.append('Set-Cookie', `${COOKIE}=${issueToken(pk)}; ${cookieAttrs(req, config.sessionDays * 86400)}`);
+      const d = deviceFor(req, res);
+      res.append('Set-Cookie', `${COOKIE}=${issueToken(pk, d)}; ${cookieAttrs(req, config.sessionDays * 86400)}`);
     },
 
     logout(req, res) {

@@ -3,15 +3,17 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
-import { openDb, createRepo } from './db.js';
+import { openDb, createRepo, SCHEMA_VERSION } from './db.js';
 import { createAuth, parseCookies } from './auth.js';
 import { translator, LANGS, hasKey } from './i18n.js';
 import { createViews } from './views.js';
 import { normalizeReg, isValidReg } from './reg.js';
-import { createBackup, backupInBackground, listBackups } from './backup.js';
+import { createBackup, backupInBackground, listBackups, restoreBackup } from './backup.js';
 import { createDevices } from './devices.js';
 import { hashFile } from './photo-hash.js';
 import { createPasskeyRoutes } from './passkeys.js';
+import { createAdmin } from './admin.js';
+import { DatabaseSync } from 'node:sqlite';
 
 // Phones convert every photo to JPEG before upload. HEIC (iPhone format) is refused because only Apple
 // browsers can show it.
@@ -39,16 +41,23 @@ const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.starts
 const todayIn = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
 
 export function createApp(config) {
-  const db = openDb(config.dbFile, {
+  const open = () => openDb(config.dbFile, {
     timeZone: config.timeZone,
     beforeUpgrade: (conn, from, to) => {
       const { name } = createBackup(config, { kind: 'before-upgrade', db: conn });
       console.log(`Upgrading the database (schema ${from} to ${to}); saved a backup first: ${name}`);
     },
   });
+  let db = open();
+  // Everything holds this one repo object; a restore swaps in a new database behind it.
   const repo = createRepo(db);
   const identifyDevice = createDevices(repo);
-  const auth = createAuth(config, { passkeyExists: (id) => Boolean(repo.getPasskey(id)) });
+  const auth = createAuth(config, {
+    passkeyExists: (id) => Boolean(repo.getPasskey(id)),
+    deviceFor: identifyDevice,
+    currentDevice: identifyDevice.lookup,
+    signedOutAt: (d) => repo.getDevice(d)?.signed_out_at ?? null,
+  });
   const passkeys = createPasskeyRoutes({ config, repo, auth });
   const views = createViews(config);
   const app = express();
@@ -90,12 +99,13 @@ export function createApp(config) {
     t: req.t,
     lang: req.lang,
     path: req.originalUrl,
-    msg: ['saved', 'updated', 'deleted', 'backup_done', 'signed_out', 'passkey_added', 'passkey_removed'].includes(req.query.msg) ? req.query.msg : null,
+    msg: ['saved', 'updated', 'deleted', 'backup_done', 'signed_out', 'passkey_removed'].includes(req.query.msg) ? req.query.msg : null,
     error: hasKey(`err_${req.query.error}`) ? req.query.error : null,
     ...extra,
   });
   const send = (res, html, status = 200) =>
     res.status(status).set('Cache-Control', 'no-store').type('html').send(versionAssets(html));
+  const admin = createAdmin({ config, repo, getDb: () => db, auth, views, sendHtml: send, passkeys, restore });
 
   app.get('/lang/:lang', (req, res) => {
     const lang = LANGS.includes(req.params.lang) ? req.params.lang : config.defaultLang;
@@ -121,6 +131,7 @@ export function createApp(config) {
 
   app.post('/logout', (req, res) => {
     auth.logout(req, res);
+    admin.clearCookie(req, res);
     res.redirect(303, '/login?msg=signed_out');
   });
 
@@ -318,25 +329,10 @@ export function createApp(config) {
     }
   });
 
-  app.use(passkeys.signedIn);
-  app.get('/passkeys', (req, res) =>
-    send(res, views.passkeys(ctx(req), { passkeys: repo.listPasskeys(), current: auth.session(req)?.pk })));
-  const loadPasskey = (req, res, next) => {
-    const passkey = /^\d+$/.test(req.params.id) && repo.getPasskey(Number(req.params.id));
-    if (!passkey) return send(res, views.notFound(ctx(req)), 404);
-    req.passkey = passkey;
-    next();
-  };
-  app.get('/passkeys/:id/remove', loadPasskey, (req, res) =>
-    send(res, views.removePasskey(ctx(req), { passkey: req.passkey, isCurrent: auth.session(req)?.pk === req.passkey.id })));
-  app.post('/passkeys/:id/remove', loadPasskey, (req, res) => {
-    const isCurrent = auth.session(req)?.pk === req.passkey.id;
-    repo.deletePasskey(req.passkey.id);
-    if (!isCurrent) return res.redirect(303, '/passkeys?msg=passkey_removed');
-    // Removing this phone's own passkey signs it out, like removing any other phone's.
-    auth.logout(req, res);
-    res.redirect(303, '/login?msg=passkey_removed');
-  });
+  // Passkeys are managed in Admin now.
+  app.get('/passkeys', (req, res) => res.redirect(303, '/admin/passkeys'));
+
+  app.use(admin.router);
 
   app.use((req, res) => send(res, views.notFound(ctx(req)), 404));
 
@@ -345,4 +341,25 @@ export function createApp(config) {
   app.passkeyChallenges = passkeys.challenges;
   app.close = () => db.close();
   return app;
+
+  // Replaces the database with a backup while the app keeps running (requests are handled one at a time,
+  // so nothing else runs in between). The current database is saved as a "before-restore" backup first.
+  function restore(name) {
+    const snapshot = new DatabaseSync(path.join(config.backupDir, 'snapshots', name), { readOnly: true });
+    let version;
+    try {
+      version = snapshot.prepare('PRAGMA user_version').get().user_version;
+    } finally {
+      snapshot.close();
+    }
+    if (version > SCHEMA_VERSION) throw new Error('that backup is from a newer version of the app');
+    db.close();
+    try {
+      return restoreBackup(config, name, { force: true });
+    } finally {
+      db = open();
+      Object.assign(repo, createRepo(db));
+      app.db = db;
+    }
+  }
 }

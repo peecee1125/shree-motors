@@ -2,7 +2,7 @@
 // in place of a phone's fingerprint / Face ID. Needs Google Chrome. Run with: npm run test:e2e
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startApp, launchChrome, PASSWORD, IPHONE_SE_2 } from './helpers.js';
+import { startApp, launchChrome, enterAdmin, PASSWORD, IPHONE_SE_2 } from './helpers.js';
 
 let srv, url;
 const browser = await launchChrome();
@@ -47,12 +47,13 @@ async function passwordSignIn(page) {
   await page.waitForURL(`${url}/`);
 }
 
+// Passkeys are added in Admin, on the phone itself.
 async function addPasskey(page, label) {
-  await page.goto(`${url}/passkeys`);
+  await enterAdmin(page, url);
+  await page.goto(`${url}/admin/passkeys`);
   await page.fill('#passkey-label', label);
-  await page.fill('#passkey-password', PASSWORD);
   await page.click('#passkey-add-btn');
-  await page.waitForURL(`${url}/passkeys?msg=passkey_added`);
+  await page.waitForURL(`${url}/admin/passkeys?done=passkey_added`);
 }
 
 async function signOut(page) {
@@ -65,8 +66,11 @@ test('add a passkey on a phone, sign out, and sign back in with fingerprint', { 
   const phone = await newPhone();
   const { page } = phone;
   await passwordSignIn(page);
-  // Before a passkey, the login page shows the password first and passkey as a smaller option.
-  await page.goto(`${url}/passkeys`);
+  // Admin is reached from Backup & sign out.
+  await page.goto(`${url}/backup`);
+  await page.click('a[href="/admin"]');
+  await enterAdmin(page, url);
+  await page.click('.admin-nav a[href="/admin/passkeys"]');
   assert.ok(await page.isHidden('#passkey-unsupported'));
   assert.ok(await page.isVisible('#passkey-add'));
 
@@ -103,21 +107,22 @@ test('a phone that has not used a passkey here still gets a smaller passkey butt
   await phone.ctx.close();
 });
 
-test('wrong password when adding a passkey shows a message and clears the password', { skip: skip() }, async () => {
+test('a wrong admin password shows a message; the right one opens Admin', { skip: skip() }, async () => {
   const phone = await newPhone();
   const { page } = phone;
   await passwordSignIn(page);
-  const before = passkeys().length;
-  await page.goto(`${url}/passkeys`);
-  await page.fill('#passkey-password', 'wrong-password');
-  await page.click('#passkey-add-btn');
-  await page.waitForSelector('#passkey-error:not([hidden])');
-  assert.equal(await page.textContent('#passkey-error'), 'Wrong password. Try again.');
-  assert.equal(await page.inputValue('#passkey-password'), '');
-  assert.ok(await page.isEnabled('#passkey-add-btn'));
-  assert.equal(await page.textContent('#passkey-add-btn span'), 'Add passkey for this phone');
-  assert.equal((await phone.credentials()).length, 0);
-  assert.equal(passkeys().length, before);
+  await page.goto(`${url}/admin`);
+  await page.fill('#admin-password', 'wrong-password');
+  await page.click('main button[type=submit]');
+  assert.equal(await page.textContent('.notice.err'), 'Wrong admin password.');
+  assert.equal(await page.inputValue('#admin-password'), '');
+  await enterAdmin(page, url);
+  assert.equal(await page.textContent('.admin-nav a[aria-current="page"]'), 'System');
+  await page.click('.admin-leave button');
+  await page.waitForURL(`${url}/backup`);
+  await page.goto(`${url}/admin/passkeys`);
+  assert.ok(await page.isVisible('#admin-password'), 'leaving admin asks for the password again');
+  assert.deepEqual(phone.errors, []);
   await phone.ctx.close();
 });
 
@@ -144,7 +149,6 @@ test('the same phone cannot add a second passkey', { skip: skip() }, async () =>
   await passwordSignIn(page);
   await addPasskey(page, 'Only once');
   const count = passkeys().length;
-  await page.fill('#passkey-password', PASSWORD);
   await page.click('#passkey-add-btn');
   await page.waitForSelector('#passkey-error:not([hidden])');
   assert.equal(await page.textContent('#passkey-error'), 'This phone already has a passkey.');
@@ -160,9 +164,10 @@ test('a removed passkey: the phone is signed out, told to use the password, and 
 
   const office = await newPhone({ authenticator: false });
   await passwordSignIn(office.page);
-  await office.page.goto(`${url}/passkeys/${id}/remove`);
+  await enterAdmin(office.page, url);
+  await office.page.goto(`${url}/admin/passkeys/${id}/remove`);
   await office.page.click('button.danger');
-  await office.page.waitForURL(`${url}/passkeys?msg=passkey_removed`);
+  await office.page.waitForURL(`${url}/admin/passkeys?done=passkey_removed`);
   assert.doesNotMatch(await office.page.textContent('main'), /Lost phone/);
 
   await lost.page.goto(`${url}/`);
@@ -184,7 +189,8 @@ test('on a phone or address without passkey support, only the password is shown'
   assert.ok(await phone.page.isHidden('#passkey-box'));
   assert.ok(await phone.page.isHidden('#passkey-alt'));
   await passwordSignIn(phone.page);
-  await phone.page.goto(`${url}/passkeys`);
+  await enterAdmin(phone.page, url);
+  await phone.page.goto(`${url}/admin/passkeys`);
   assert.ok(await phone.page.isVisible('#passkey-unsupported'));
   assert.ok(await phone.page.isHidden('#passkey-add'));
   assert.deepEqual(phone.errors, []);
@@ -195,11 +201,13 @@ test('passkey screens work in Hindi too', { skip: skip() }, async () => {
   const phone = await newPhone();
   const { page } = phone;
   await passwordSignIn(page);
-  await page.goto(`${url}/lang/hi?next=/passkeys`);
-  assert.match(await page.textContent('h2'), /इस फ़ोन के लिए पासकी जोड़ें/);
-  await page.fill('#passkey-password', 'wrong-password');
+  await addPasskey(page, 'Hindi phone');
+  await page.goto(`${url}/lang/hi?next=/admin/passkeys`);
+  assert.equal(await page.textContent('#passkey-add-btn span'), 'इस फ़ोन के लिए पासकी जोड़ें');
   await page.click('#passkey-add-btn');
   await page.waitForSelector('#passkey-error:not([hidden])');
-  assert.equal(await page.textContent('#passkey-error'), 'गलत पासवर्ड। फिर से कोशिश करें।');
+  assert.equal(await page.textContent('#passkey-error'), 'इस फ़ोन में पहले से पासकी है।');
+  await signOut(page);
+  assert.equal(await page.textContent('#passkey-btn span'), 'पासकी से लॉग इन करें');
   await phone.ctx.close();
 });

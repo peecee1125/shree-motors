@@ -29,22 +29,28 @@ export function createDevices(repo, { now = Date.now } = {}) {
     res.append('Set-Cookie', attrs.join('; '));
   };
 
-  // Returns this browser's device id, registering it on first sight.
-  return function identify(req, res) {
+  const known = (req) => {
     const token = parseCookies(req.headers.cookie)[COOKIE];
-    const known = TOKEN_RE.test(token ?? '') && repo.deviceByToken(hash(token));
-    if (known) {
+    return TOKEN_RE.test(token ?? '') ? { token, row: repo.deviceByToken(hash(token)) } : { token, row: null };
+  };
+
+  // Returns this browser's device id, registering it on first sight. identify.lookup(req) only looks.
+  function identify(req, res) {
+    const { token, row } = known(req);
+    if (row) {
       // At most one write an hour, which also keeps the cookie from expiring on phones in use.
-      if (now() - Date.parse(known.last_seen_at) > SEEN_EVERY_MS) {
-        repo.deviceSeen(known.id);
+      if (now() - Date.parse(row.last_seen_at) > SEEN_EVERY_MS) {
+        repo.deviceSeen(row.id);
         setCookie(req, res, token);
       }
-      return known.id;
+      return row.id;
     }
     const fresh = crypto.randomBytes(32).toString('base64url');
     const ua = String(req.headers['user-agent'] ?? '').slice(0, 300);
     const id = repo.addDevice(hash(fresh), deviceLabel(ua), ua || null);
     setCookie(req, res, fresh);
     return id;
-  };
+  }
+  identify.lookup = (req) => known(req).row?.id ?? null;
+  return identify;
 }

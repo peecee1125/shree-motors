@@ -116,6 +116,23 @@ test('a run of pre-upgrade backups (e.g. a failing upgrade restarting) never rem
   assert.equal(verifyBackup(config).name, regular[0], '"latest" means the newest regular backup');
 });
 
+test('restoring the oldest safety copy works even though the restore itself makes a new one', () => {
+  addBill('MH12AB1234', 'a');
+  nextSecond();
+  const oldest = createBackup(config, { kind: 'before-restore' }).name;
+  addBill('KA01XY1234', 'b');
+  for (let i = 0; i < 4; i++) {
+    nextSecond();
+    createBackup(config, { kind: 'before-restore' });
+  }
+  nextSecond();
+  const r = restoreBackup(config, oldest, { force: true });
+  assert.equal(r.restored, oldest);
+  assert.deepEqual(billRegs(), ['MH12AB1234']);
+  assert.equal(listBackups(config).filter((b) => b.kind === 'before-restore').length, 5);
+  assert.ok(!fs.existsSync(`${config.dbFile}.restoring`));
+});
+
 test('restore brings back the database and deleted photos, saving the current state first', () => {
   addBill('MH12AB1234', 'a');
   const good = createBackup(config).name;

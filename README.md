@@ -46,11 +46,12 @@ Other details:
 - **Works with a weak signal:** if there's no internet when **Save** is pressed (or the upload stalls), the bill is
   kept on the phone and uploads by itself when the connection is back. A yellow note shows how many are waiting.
 - **Home Screen app:** add it from Safari (Share › Add to Home Screen) for a full-screen app with its own icon.
-- **Passkeys (fingerprint / Face ID):** each phone can add a passkey under **Backup & sign out › Manage passkeys**
-  (the workshop password is asked once to confirm). After that, the login page shows a big **Sign in with passkey**
-  button on that phone. Removing a phone's passkey signs that phone out at once, which is the way to lock out a
-  lost phone. Passkey sign-ins stay valid when the password is changed; password sign-ins don't.
+- **Passkeys (fingerprint / Face ID):** the owner adds a passkey on each phone in **Admin › Passkeys** (on that
+  phone). After that, the login page shows a big **Sign in with passkey** button on that phone. Removing a phone's
+  passkey signs that phone out at once. Passkey sign-ins stay valid when the password is changed; password sign-ins don't.
   Passkeys need HTTPS (or `localhost` when testing), so they don't work at `http://<nas-ip>:3200`.
+- **Admin** (Backup & sign out › Open admin, with its own `ADMIN_PASSWORD`): backups, restore, reports, phones,
+  passkeys and deleted bills. See [Admin](#admin) below.
 - After 10 wrong passwords (or failed passkey checks) an address is blocked for 15 minutes (100 wrong passwords from anywhere blocks all sign-ins for 15 minutes).
 - Bills are dated by the bill date if entered, otherwise the upload date in India time.
 - Each bill records which phone added, changed or deleted it (each browser gets its own device record,
@@ -120,7 +121,7 @@ marked secure over HTTPS and login limits apply per real visitor.
 ### 4. On the iPhones
 
 Open the public URL in Safari, sign in, then **Share → Add to Home Screen**. It then opens full-screen like an app.
-Then open **Backup & sign out › Manage passkeys**, type a name for the phone and the password, and tap
+Then open **Backup & sign out › Open admin › Passkeys** (admin password), type a name for the phone and tap
 **Add passkey for this phone**; from then on it signs in with Touch ID / Face ID.
 
 ### Updating the app
@@ -152,26 +153,33 @@ while photos are copied. The newest `BACKUP_KEEP` (default 30) database copies a
 For protection against fire or theft, also copy the backup folder off the NAS: for example with TerraMaster's backup
 app to a USB disk or cloud storage.
 
+**Admin › Backups** lists every backup and can make one, **Check** it (opens it and confirms every photo is in the
+backup folder), **Download** the database copy, or **Restore** it.
+
 ### Commands
 
-In Portainer open the `shree-motors` container → **Console** → **Connect**, or over SSH:
+The same from the command line: in Portainer open the `shree-motors` container → **Console** → **Connect**, or over
+SSH (on TerraMaster TOS use `docker`, as `sudo docker` may not find it):
 
 ```sh
 # list backups
-sudo docker exec shree-motors backup list
+docker exec shree-motors backup list
 
 # make a backup now
-sudo docker exec shree-motors backup create
+docker exec shree-motors backup create
 
 # check a backup is complete and readable ("latest" or a name from the list)
-sudo docker exec shree-motors backup verify latest
+docker exec shree-motors backup verify latest
 ```
 
 Running locally with Node, use `npm run backup -- list` (or `create`, `verify`, `restore`).
 
 ### Restore
 
-The app must be stopped while restoring. Over SSH:
+Easiest: **Admin › Backups › Restore**, then type `RESTORE`. The app swaps the database without stopping. Phones may
+have to sign in again.
+
+From the command line (e.g. moving to a new NAS), the app must be stopped first. Over SSH:
 
 ```sh
 cd /Volume2/docker/shree-motors
@@ -193,6 +201,22 @@ If the app is still running, restore refuses to run.
 **Moving to a new NAS or disk:** install as above with empty `db` and `photos` folders, point `BACKUP_PATH` at a copy
 of the old backup folder, then run the restore steps.
 
+## Admin
+
+**Backup & sign out › Open admin** asks for `ADMIN_PASSWORD` (set it in the stack's environment variables; Admin is off
+without it). It stays open for an hour on that phone, or until **Leave admin**. Wrong admin passwords count towards
+the same 15-minute lockout as the workshop password. Admin pages are in English and work best on a laptop or iPad,
+but also fit the iPhone SE.
+
+| Section | What it does |
+|---|---|
+| System | App version, number of bills/cars/photos/phones, database size, free disk space, last backup, settings |
+| Backups | Back up now; check, download or restore any backup |
+| Reports | Bills per month, all cars (visits, first/last visit), bills added per phone, bill list for dates. Each downloads as CSV for Excel |
+| Phones | Every phone/browser that signed in, with bills added. Rename, or **sign out** a phone remotely (optionally also removing its passkeys, for a lost phone) |
+| Passkeys | Add a passkey for the phone you're on; see and remove all passkeys |
+| Deleted bills | View deleted bills with their photos and bring them back |
+
 ## Configuration reference
 
 All settings go in `.env` (or Portainer's environment variables). See [.env.example](.env.example) for the full list with comments.
@@ -200,6 +224,7 @@ All settings go in `.env` (or Portainer's environment variables). See [.env.exam
 | Setting | Default | Purpose |
 |---|---|---|
 | `APP_PASSWORD` | (required) | Shared password: 8+ characters locally, 12+ in Docker |
+| `ADMIN_PASSWORD` | (Admin off) | Password for the Admin pages: 12+ characters, different from `APP_PASSWORD` |
 | `PUBLIC_URL` | (from each request) | Public HTTPS address, e.g. `https://bills.example.com`; passkeys are tied to it |
 | `DB_PATH` / `PHOTOS_PATH` / `BACKUP_PATH` | `/Volume1/ShreeMotorsApp/db`, `…/photos`, `…/backups` | NAS folders for database, photos and backups (Docker) |
 | `DATA_DIR` / `PHOTOS_DIR` / `BACKUP_DIR` | `./data`, `./data/photos`, `./data/backups` | Same, when running with Node directly |
@@ -213,6 +238,8 @@ All settings go in `.env` (or Portainer's environment variables). See [.env.exam
 | `MAX_PHOTO_MB` / `MAX_PHOTOS_PER_BILL` | `20` / `10` | Upload limits |
 
 ## Looking at the data (optional, home network only)
+
+For everyday reports use **Admin › Reports**. For anything else:
 
 [docker-compose.db-viewer.yml](docker-compose.db-viewer.yml) runs [sqlite-web](https://github.com/coleifer/sqlite-web),
 a read-only database browser: see tables, run `SELECT` queries, export CSV. It cannot change anything.
@@ -254,4 +281,4 @@ shipped. `PRAGMA user_version` records how many steps a database has had.
 
 - Bulk import of old bills with automatic number reading (OCR). Handwritten numbers need a handwriting-capable engine;
   the app will suggest a number for a person to confirm. The database already has a `source` column for imported bills.
-- Separate staff logins and a change history.
+- Separate staff logins and a full change history (bills already record which phone added, changed or deleted them).

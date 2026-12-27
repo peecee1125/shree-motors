@@ -175,13 +175,19 @@ export function restoreBackup(config, name = 'latest', { force = false } = {}) {
   const snap = resolveSnapshot(config, name);
   const source = path.join(snapshotsDir(config), snap.name);
   const bills = checkSnapshot(source);
-
-  let safety = null;
-  if (fs.existsSync(config.dbFile)) safety = createBackup(config, { kind: 'before-restore' }).name;
-
-  const photos = mirror(photoMirror(config), config.photosDir);
+  // Copied aside first: the safety backup below prunes old safety copies, which may include the one being restored.
   const tmp = `${config.dbFile}.restoring`;
   fs.copyFileSync(source, tmp);
+
+  let safety = null;
+  let photos;
+  try {
+    if (fs.existsSync(config.dbFile)) safety = createBackup(config, { kind: 'before-restore' }).name;
+    photos = mirror(photoMirror(config), config.photosDir);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
   for (const ext of ['-wal', '-shm']) fs.rmSync(config.dbFile + ext, { force: true });
   fs.renameSync(tmp, config.dbFile);
 
@@ -190,6 +196,7 @@ export function restoreBackup(config, name = 'latest', { force = false } = {}) {
 }
 
 let running = null;
+export const isBackupRunning = () => running !== null;
 
 // Same as createBackup, on a separate thread so the app keeps answering while photos are copied.
 // Only one backup runs at a time; asking again while one is running waits for that one.

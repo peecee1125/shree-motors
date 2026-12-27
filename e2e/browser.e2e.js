@@ -4,7 +4,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startApp, launchChrome, signIn, makeBillPhoto, IPHONE_SE_2 } from './helpers.js';
+import { startApp, launchChrome, signIn, enterAdmin, makeBillPhoto, IPHONE_SE_2 } from './helpers.js';
 
 let srv, page, photo1, photo2;
 const browser = await launchChrome();
@@ -262,7 +262,12 @@ test('Chrome reports no warnings or issues on any page', { skip: skip() }, async
   await signIn(p, srv.url);
   const billId = db().prepare('SELECT id FROM bills WHERE deleted_at IS NULL LIMIT 1').get().id;
   for (const u of ['/', '/add', '/search', '/search?q=1234', '/cars/MH12AB1234', `/bills/${billId}`,
-    `/bills/${billId}/pages/1`, `/bills/${billId}/edit`, '/backup', '/passkeys']) {
+    `/bills/${billId}/pages/1`, `/bills/${billId}/edit`, '/backup', '/admin']) {
+    await visit(srv.url + u);
+  }
+  await enterAdmin(p, srv.url);
+  for (const u of ['/admin', '/admin/backups', '/admin/reports', '/admin/reports/bill-list', '/admin/devices',
+    '/admin/passkeys', '/admin/deleted']) {
     await visit(srv.url + u);
   }
   await ctx.close();

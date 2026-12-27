@@ -13,7 +13,7 @@ export function fmtDate(isoDate, timeZone) {
 }
 
 // "2026-12-27 02:06" (already workshop time) -> "27/12/2026, 2:06 am"
-function fmtTaken(takenAt) {
+export function fmtTaken(takenAt) {
   const [d, time] = takenAt.split(' ');
   const [h, m] = time.split(':').map(Number);
   return `${fmtDate(d, 'UTC')}, ${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
@@ -94,6 +94,8 @@ ${scripts.map((s) => html`<script src="/static/${s}" defer></script>`)}
     autocorrect="off" spellcheck="false" maxlength="16" class="reg-input" enterkeyhint="${enter}"${placeholder ? html` placeholder="${placeholder}"` : ''}${describedBy ? html` aria-describedby="${describedBy}"` : ''}${autofocus ? raw(' autofocus') : ''}>`;
 
   return {
+    layout,
+
     login(ctx) {
       const { t } = ctx;
       return layout(ctx, {
@@ -332,9 +334,9 @@ ${total > 1 ? html`<nav class="viewer-nav" aria-label="${t('pages')}">
   <p class="help">${t('restoreHelp')}</p>
 </section>
 <section class="card section">
-  <h2>${icon('key')}<span>${t('passkeys')}</span></h2>
-  <p>${t('passkeysHelp')}</p>
-  <a class="btn secondary" href="/passkeys">${t('managePasskeys')}</a>
+  <h2>${icon('key')}<span>${t('admin')}</span></h2>
+  <p>${t('adminHelp')}</p>
+  <a class="btn secondary" href="/admin">${t('openAdmin')}</a>
 </section>
 <section class="card section">
   <h2>${icon('logout')}<span>${t('signOut')}</span></h2>
@@ -354,60 +356,6 @@ ${total > 1 ? html`<nav class="viewer-nav" aria-label="${t('pages')}">
 <form method="post" action="/logout" class="stack">
   <button type="submit" class="btn danger">${t('yesSignOut')}</button>
   <a class="btn secondary" href="/">${t('cancel')}</a>
-</form>`,
-      });
-    },
-
-    passkeys(ctx, { passkeys, current }) {
-      const { t } = ctx;
-      const when = (ts) => fmtDate(ts, timeZone);
-      return layout(ctx, {
-        title: t('passkeys'),
-        back: '/backup',
-        scripts: ['passkey.js'],
-        body: html`<section class="card section">
-  <h2>${icon('key')}<span>${t('addPasskey')}</span></h2>
-  <p>${t('passkeysHelp')}</p>
-  <p id="passkey-unsupported" class="notice">${t('passkeyUnsupported')}</p>
-  <form id="passkey-add" class="stack" hidden>
-    <div class="field">
-      <label for="passkey-label">${t('phoneName')}</label>
-      <input id="passkey-label" name="label" maxlength="40" autocomplete="off" placeholder="${t('phoneNameHint')}" enterkeyhint="next">
-    </div>
-    <div class="field">
-      <label for="passkey-password">${t('confirmPassword')}</label>
-      <input id="passkey-password" name="password" type="password" autocomplete="current-password" required enterkeyhint="go">
-    </div>
-    <p id="passkey-error" class="notice err" role="alert" hidden></p>
-    <button type="submit" id="passkey-add-btn" class="btn primary">${icon('key')}<span>${t('addPasskey')}</span></button>
-  </form>
-</section>
-<section class="card section">
-  <h2>${t('passkeyList')}</h2>
-  ${passkeys.length
-    ? html`<ul class="passkey-list">${passkeys.map((p) => html`<li>
-    <div class="passkey-info">
-      <strong>${p.label}</strong>${p.id === current ? html` <span class="badge">${t('thisPhone')}</span>` : ''}
-      <span class="muted">${t('addedOn', { d: when(p.created_at) })} · ${p.last_used_at ? t('lastUsedOn', { d: when(p.last_used_at) }) : t('neverUsed')}</span>
-    </div>
-    <a class="btn danger-outline small" href="/passkeys/${p.id}/remove" aria-label="${t('remove')}: ${p.label}">${t('remove')}</a>
-  </li>`)}</ul>`
-    : html`<p class="muted">${t('noPasskeys')}</p>`}
-</section>
-${jsonData('passkey-i18n', passkeyStrings(t))}`,
-      });
-    },
-
-    removePasskey(ctx, { passkey, isCurrent }) {
-      const { t } = ctx;
-      return layout(ctx, {
-        title: t('passkeys'),
-        heading: t('removePasskeyQuestion', { name: passkey.label }),
-        back: '/passkeys',
-        body: html`<p class="lead">${isCurrent ? t('removePasskeyThisPhone') : t('removePasskeyExplain')}</p>
-<form method="post" action="/passkeys/${passkey.id}/remove" class="stack">
-  <button type="submit" class="btn danger">${t('yesRemove')}</button>
-  <a class="btn secondary" href="/passkeys">${t('cancel')}</a>
 </form>`,
       });
     },

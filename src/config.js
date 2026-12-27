@@ -28,6 +28,15 @@ export function loadConfig(env = process.env) {
     console.warn(`Warning: APP_PASSWORD is short. Use ${MIN_PASSWORD_PRODUCTION}+ characters before opening the app to the internet.`);
   }
 
+  // Optional second password for the Admin pages (backups, restore, reports, devices). Admin is off without it.
+  const adminPassword = env.ADMIN_PASSWORD || null;
+  if (adminPassword && adminPassword.length < MIN_PASSWORD_PRODUCTION) {
+    throw new Error(`ADMIN_PASSWORD must be at least ${MIN_PASSWORD_PRODUCTION} characters long.`);
+  }
+  if (adminPassword && adminPassword === password) {
+    throw new Error('ADMIN_PASSWORD must be different from APP_PASSWORD.');
+  }
+
   let sessionSecret = env.SESSION_SECRET;
   if (!sessionSecret) {
     const secretFile = path.join(paths.dataDir, '.session-secret');
@@ -57,6 +66,7 @@ export function loadConfig(env = process.env) {
     ...paths,
     port: Number(env.PORT) || 3000,
     password,
+    adminPassword,
     sessionSecret,
     publicUrl,
     sessionDays: Number(env.SESSION_DAYS) || 30,
