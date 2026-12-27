@@ -2,6 +2,7 @@
 // in place of a phone's fingerprint / Face ID. Needs Google Chrome. Run with: npm run test:e2e
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { startApp, launchChrome, enterAdmin, PASSWORD, IPHONE_SE_2 } from './helpers.js';
 
 let srv, url;
@@ -124,6 +125,41 @@ test('a wrong admin password shows a message; the right one opens Admin', { skip
   assert.ok(await page.isVisible('#admin-password'), 'leaving admin asks for the password again');
   assert.deepEqual(phone.errors, []);
   await phone.ctx.close();
+});
+
+test('expired Admin during either passkey POST prompts for its password and recovers', { skip: skip() }, async () => {
+  for (const endpoint of ['/admin/passkeys/options', '/admin/passkeys']) {
+    const phone = await newPhone();
+    try {
+      const { page, ctx } = phone;
+      await passwordSignIn(page);
+      await enterAdmin(page, url);
+      await page.goto(`${url}/admin/passkeys`);
+      const count = passkeys().length;
+      const [cookie] = (await ctx.cookies()).filter((c) => c.name === 'sm_admin');
+      const data = JSON.parse(Buffer.from(cookie.value.split('.')[0], 'base64url'));
+      const payload = Buffer.from(JSON.stringify({ ...data, exp: Date.now() - 1 })).toString('base64url');
+      const key = crypto.createHash('sha256').update(`${srv.config.sessionSecret}:admin:${srv.config.adminPassword}`).digest();
+      const value = `${payload}.${crypto.createHmac('sha256', key).update(payload).digest('base64url')}`;
+      await page.route(`${url}${endpoint}`, async (route) => {
+        await ctx.addCookies([{ ...cookie, value }]);
+        const headers = route.request().headers();
+        await route.continue({ headers: { ...headers, cookie: headers.cookie.replace(/sm_admin=[^;]+/, `sm_admin=${value}`) } });
+      });
+      await page.fill('#passkey-label', `Expiry ${endpoint}`);
+      await page.click('#passkey-add-btn');
+      await page.waitForURL(`${url}/admin`);
+      assert.ok(await page.isVisible('#admin-password'));
+      assert.equal(passkeys().length, count, 'expired grant cannot save a credential');
+      await page.unroute(`${url}${endpoint}`);
+      await addPasskey(page, `Recovered ${endpoint}`);
+      assert.equal(passkeys().length, count + 1);
+      assert.ok(await page.isVisible('.admin-nav'), 'registration keeps the renewed Admin grant');
+      assert.deepEqual(phone.errors, []);
+    } finally {
+      await phone.ctx.close();
+    }
+  }
 });
 
 test('cancelling the fingerprint check shows no error and lets you try again', { skip: skip() }, async () => {

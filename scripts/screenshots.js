@@ -1,9 +1,9 @@
-// Generates the README screenshots at iPhone SE (2nd gen) resolution (750x1334) into docs/screenshots/.
+// Generates README screenshots at iPhone SE (2nd gen) and wider Admin sizes into docs/screenshots/.
 // Runs the app on a temporary data folder with sample bills; needs Google Chrome.
 // Usage: npm run screenshots
 import fs from 'node:fs';
 import path from 'node:path';
-import { startApp, launchChrome, signIn, makeBillPhoto, IPHONE_SE_2, PASSWORD } from '../e2e/helpers.js';
+import { startApp, launchChrome, signIn, enterAdmin, makeBillPhoto, IPHONE_SE_2, PASSWORD } from '../e2e/helpers.js';
 
 const OUT = path.join(import.meta.dirname, '..', 'docs', 'screenshots');
 
@@ -30,9 +30,9 @@ async function main() {
   try {
     const photo = (name, opts) => makeBillPhoto(browser, path.join(srv.dir, `${name}.jpg`), opts);
     const page = await (await browser.newContext(IPHONE_SE_2)).newPage();
-    const shot = async (name) => {
+    const shot = async (name, options = {}) => {
       await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({ path: path.join(OUT, `${name}.png`) });
+      await page.screenshot({ path: path.join(OUT, `${name}.png`), ...options });
       console.log(`  ${name}.png`);
     };
     const photosReady = () => page.waitForFunction(() => !document.querySelector('.preview.busy'));
@@ -118,7 +118,7 @@ async function main() {
     await page.goto(`${srv.url}/backup`);
     await page.click('button[type=submit]');
     await page.waitForURL(/msg=backup_done/);
-    await shot('13-backup-and-sign-out');
+    await shot('13-backup-and-sign-out', { fullPage: true });
     await page.goto(`${srv.url}/logout`);
     await shot('14-sign-out-confirm');
 
@@ -127,6 +127,40 @@ async function main() {
     await shot('15-home-hindi');
     await page.goto(`${srv.url}/add`);
     await shot('16-add-bill-hindi');
+
+    // Owner screens use English; keep one mobile example and wider, full-page admin views.
+    await page.goto(`${srv.url}/lang/en?next=/backup`);
+    await page.getByRole('link', { name: 'Open admin', exact: true }).click();
+    await shot('17-admin-sign-in');
+    await enterAdmin(page, srv.url);
+    await page.goto(`${srv.url}/admin/backups`);
+    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) {
+      throw new Error('Admin backups overflow the iPhone SE viewport.');
+    }
+    await shot('18-admin-backups-iphone', { fullPage: true });
+
+    // Include a recoverable deleted bill without changing the earlier workshop screenshots.
+    await page.goto(`${billUrl}/delete`);
+    await page.locator('main button[type=submit]').click();
+    await page.waitForURL(/msg=deleted/);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    for (const [name, route] of [
+      ['19-admin-system', '/admin'],
+      ['20-admin-backups', '/admin/backups'],
+      ['21-admin-reports', '/admin/reports'],
+      ['22-admin-phones', '/admin/devices'],
+      ['23-admin-passkeys', '/admin/passkeys'],
+      ['24-admin-deleted-bills', '/admin/deleted'],
+    ]) {
+      await page.goto(`${srv.url}${route}`);
+      await shot(name, { fullPage: true });
+    }
+    await page.goto(`${srv.url}/admin/reports`);
+    await page.locator('main .admin-link').first().click();
+    await shot('25-admin-report-csv', { fullPage: true });
+    await page.goto(`${srv.url}/admin/backups`);
+    await page.getByRole('link', { name: 'Restore', exact: true }).first().click();
+    await shot('26-admin-restore-confirm', { fullPage: true });
   } finally {
     await browser.close();
     await srv.stop();

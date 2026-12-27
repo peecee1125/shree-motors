@@ -49,6 +49,7 @@ export function createApp(config) {
     },
   });
   let db = open();
+  let restoreGeneration = 0;
   // Everything holds this one repo object; a restore swaps in a new database behind it.
   const repo = createRepo(db);
   const identifyDevice = createDevices(repo);
@@ -58,7 +59,8 @@ export function createApp(config) {
     currentDevice: identifyDevice.lookup,
     signedOutAt: (d) => repo.getDevice(d)?.signed_out_at ?? null,
   });
-  const passkeys = createPasskeyRoutes({ config, repo, auth });
+  const passkeys = createPasskeyRoutes({ config, repo, auth,
+    onRegistered: (req, res) => admin.refreshSession(req, res) });
   const views = createViews(config);
   const app = express();
   const isValidBillDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d))
@@ -143,6 +145,7 @@ export function createApp(config) {
   });
   app.use((req, res, next) => {
     req.deviceId = identifyDevice(req, res);
+    req.restoreGeneration = restoreGeneration;
     next();
   });
 
@@ -228,6 +231,7 @@ export function createApp(config) {
         console.error('Upload failed', err);
         return fail('network');
       }
+      if (req.restoreGeneration !== restoreGeneration) return fail('restored');
       if (alreadySaved()) return;
       if (!isValidReg(reg)) return fail('reg');
       if (!photos.length) return fail('photo');
@@ -236,6 +240,7 @@ export function createApp(config) {
       try {
         const { paired, unused } = pairThumbs(photos, thumbs);
         for (const [i, f] of photos.entries()) paired[i].sha256 = await hashFile(f.path);
+        if (req.restoreGeneration !== restoreGeneration) return fail('restored');
         const id = repo.createBill(reg, billDate || null, todayIn(config.timeZone), paired,
           { clientId, deviceId: req.deviceId });
         removeFiles(unused);
@@ -342,8 +347,7 @@ export function createApp(config) {
   app.close = () => db.close();
   return app;
 
-  // Replaces the database with a backup while the app keeps running (requests are handled one at a time,
-  // so nothing else runs in between). The current database is saved as a "before-restore" backup first.
+  // Validate the staged restore before closing the live connection. In-flight uploads must retry.
   function restore(name) {
     const snapshot = new DatabaseSync(path.join(config.backupDir, 'snapshots', name), { readOnly: true });
     let version;
@@ -353,13 +357,40 @@ export function createApp(config) {
       snapshot.close();
     }
     if (version > SCHEMA_VERSION) throw new Error('that backup is from a newer version of the app');
-    db.close();
-    try {
-      return restoreBackup(config, name, { force: true });
-    } finally {
+    let closed = false;
+    let keepRollback = false;
+    const rollback = `${config.dbFile}.rollback`;
+    const reconnect = () => {
       db = open();
       Object.assign(repo, createRepo(db));
       app.db = db;
+    };
+    try {
+      const result = restoreBackup(config, name, { force: true, db, beforeReplace: () => {
+        fs.rmSync(rollback, { force: true });
+        db.prepare('VACUUM INTO ?').run(rollback);
+        db.close();
+        closed = true;
+      } });
+      reconnect();
+      restoreGeneration++;
+      return result;
+    } catch (err) {
+      if (closed) {
+        try {
+          try { db.close(); } catch {}
+          for (const ext of ['-wal', '-shm']) fs.rmSync(config.dbFile + ext, { force: true });
+          fs.renameSync(rollback, config.dbFile);
+          reconnect();
+        } catch (recoveryError) {
+          keepRollback = true;
+          throw new Error(`Restore recovery failed; the before-restore backup is retained: ${recoveryError.message}`,
+            { cause: err });
+        }
+      }
+      throw err;
+    } finally {
+      if (!keepRollback) fs.rmSync(rollback, { force: true });
     }
   }
 }

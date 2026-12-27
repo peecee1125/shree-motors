@@ -38,6 +38,11 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   const sign = (payload) => crypto.createHmac('sha256', key).update(payload).digest('base64url');
   const cookie = (req, value, maxAgeSec) => [`${COOKIE}=${value}`, 'Path=/admin', 'HttpOnly', 'SameSite=Strict',
     `Max-Age=${maxAgeSec}`, ...(req.secure ? ['Secure'] : [])].join('; ');
+  const sessionToken = (req) => parseCookies(req.headers.cookie).sm_session ?? '';
+  const issueCookie = (req, res, exp, token = sessionToken(req)) => {
+    const payload = Buffer.from(JSON.stringify({ exp, session: sha256(token).toString('base64url') })).toString('base64url');
+    res.append('Set-Cookie', cookie(req, `${payload}.${sign(payload)}`, Math.max(0, Math.ceil((exp - Date.now()) / 1000))));
+  };
 
   function isAdmin(req) {
     if (!key) return false;
@@ -45,9 +50,11 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
     const [payload, sig, extra] = String(token ?? '').split('.');
     if (!payload || !sig || extra !== undefined) return false;
     const expected = sign(payload);
-    if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+    if (Buffer.byteLength(sig) !== Buffer.byteLength(expected)
+      || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
     try {
-      return JSON.parse(Buffer.from(payload, 'base64url').toString()).exp > Date.now();
+      const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
+      return data.exp > Date.now() && data.session === sha256(sessionToken(req)).toString('base64url');
     } catch {
       return false;
     }
@@ -75,8 +82,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
       return fail(401, 'Wrong admin password.');
     }
     auth.clearFailures(req.ip);
-    const payload = Buffer.from(JSON.stringify({ exp: Date.now() + ADMIN_MS })).toString('base64url');
-    res.append('Set-Cookie', cookie(req, `${payload}.${sign(payload)}`, ADMIN_MS / 1000));
+    issueCookie(req, res, Date.now() + ADMIN_MS);
     res.redirect(303, '/admin');
   });
 
@@ -89,6 +95,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   router.use('/admin', (req, res, next) => {
     if (isAdmin(req)) return next();
     if (req.method === 'GET') return res.redirect(303, '/admin');
+    if (req.is('application/json')) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'admin_required' });
     res.status(403).set('Cache-Control', 'no-store').send('Admin password needed');
   });
 
@@ -245,6 +252,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
     if (!isCurrent) return res.redirect(303, '/admin/passkeys?done=passkey_removed');
     // Removing this phone's own passkey signs it out, like removing any other phone's.
     auth.logout(req, res);
+    res.append('Set-Cookie', cookie(req, '', 0));
     res.redirect(303, '/login?msg=passkey_removed');
   });
 
@@ -275,5 +283,18 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   router.get('/admin/photos/:id', sendPhoto(false));
   router.get('/admin/photos/:id/thumb', sendPhoto(true));
 
-  return { router, clearCookie: (req, res) => res.append('Set-Cookie', cookie(req, '', 0)) };
+  return {
+    router,
+    clearCookie: (req, res) => res.append('Set-Cookie', cookie(req, '', 0)),
+    refreshSession(req, res) {
+      if (!isAdmin(req)) return;
+      const headers = res.getHeader('Set-Cookie') ?? [];
+      const session = (Array.isArray(headers) ? headers : [headers]).findLast((c) => c.startsWith('sm_session='));
+      if (!session) return;
+      // Registration changes the workshop session, but must not extend the owner's original hour.
+      const payload = parseCookies(req.headers.cookie)[COOKIE].split('.')[0];
+      const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+      issueCookie(req, res, exp, parseCookies(session.split(';')[0]).sm_session);
+    },
+  };
 }

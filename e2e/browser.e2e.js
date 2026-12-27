@@ -273,3 +273,42 @@ test('Chrome reports no warnings or issues on any page', { skip: skip() }, async
   await ctx.close();
   assert.deepEqual(problems, []);
 });
+
+test('Admin workflow: filter and download a report, rename this phone, and Leave admin closes the gate', { skip: skip() }, async () => {
+  const ctx = await browser.newContext(IPHONE_SE_2);
+  try {
+    const p = await ctx.newPage();
+    await signIn(p, srv.url);
+    await enterAdmin(p, srv.url);
+    await p.click('.admin-nav a[href="/admin/reports"]');
+    await p.click('a[href="/admin/reports/bill-list"]');
+    await p.fill('#p-from', '2001-01-01');
+    await p.fill('#p-to', '2001-01-31');
+    await p.click('button:has-text("Show")');
+    await p.waitForURL(/from=2001-01-01&to=2001-01-31/);
+    const downloaded = p.waitForEvent('download');
+    await p.click('a[download]');
+    const download = await downloaded;
+    assert.match(download.suggestedFilename(), /^shree-motors-bill-list-.*\.csv$/);
+    const stream = await download.createReadStream();
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const csv = Buffer.concat(chunks).toString('utf8');
+    assert.equal(csv, '\uFEFFBill,Car number,Date,Bill date,Uploaded,Pages,Added by,Link\r\n');
+    await p.click('.admin-nav a[href="/admin/devices"]');
+    const phone = p.locator('.device-list li').filter({ has: p.locator('.badge', { hasText: 'This phone' }) });
+    await phone.locator('input[name="label"]').fill('Office, "Browser"');
+    await phone.getByRole('button', { name: 'Rename' }).click();
+    await p.waitForURL(/done=renamed/);
+    assert.equal(await p.locator('.device-list li').filter({ has: p.locator('.badge', { hasText: 'This phone' }) }).locator('strong').textContent(), 'Office, "Browser"');
+    await p.click('.admin-leave button');
+    await p.waitForURL(`${srv.url}/backup`);
+    await p.goto(`${srv.url}/admin/reports`);
+    await p.waitForURL(`${srv.url}/admin`);
+    assert.ok(await p.isVisible('#admin-password'));
+    await p.goto(`${srv.url}/`);
+    assert.equal(p.url(), `${srv.url}/`, 'Leave admin retains workshop sign-in');
+  } finally {
+    await ctx.close();
+  }
+});

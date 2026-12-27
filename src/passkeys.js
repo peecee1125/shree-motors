@@ -52,7 +52,7 @@ export function createChallengeStore() {
   };
 }
 
-export function createPasskeyRoutes({ config, repo, auth }) {
+export function createPasskeyRoutes({ config, repo, auth, onRegistered = () => {} }) {
   const challenges = createChallengeStore();
   const json = express.json({ limit: '32kb' });
   const fail = (res, status, error) => res.status(status).set('Cache-Control', 'no-store').json({ error });
@@ -159,6 +159,7 @@ export function createPasskeyRoutes({ config, repo, auth }) {
       deviceId: req.deviceId ?? null,
     });
     auth.login(req, res, { pk: id });
+    onRegistered(req, res);
     ok(res, { ok: true, next: '/admin/passkeys?done=passkey_added' });
   });
 

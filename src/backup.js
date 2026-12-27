@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
+import { openDb, createRepo } from './db.js';
 
 const SNAPSHOT_RE = /^shree-motors-(\d{8})-(\d{6})-([a-z-]+)\.db$/;
 const HEARTBEAT = '.server-heartbeat';
@@ -93,14 +94,17 @@ export function createBackup(config, { kind = 'manual', db } = {}) {
   const target = path.join(dir, name);
   if (fs.existsSync(target)) throw new Error(`Backup ${name} already exists`);
 
-  // Copy photos first: a database snapshot should never point at photos the backup doesn't have.
-  const photos = mirror(config.photosDir, photoMirror(config));
   const conn = db ?? new DatabaseSync(config.dbFile, { readOnly: true });
   // Written under another name first, so a backup cut short (e.g. the app stopping) never looks complete.
   const partial = `${target}.partial`;
+  let photos;
   try {
     fs.rmSync(partial, { force: true });
     conn.prepare('VACUUM INTO ?').run(partial);
+    // Snapshot first so uploads committed during the mirror cannot introduce uncopied references.
+    photos = mirror(config.photosDir, photoMirror(config));
+    const missing = photoPathsIn(partial).filter((p) => !fs.existsSync(path.join(photoMirror(config), p)));
+    if (missing.length) throw new Error(`Backup is incomplete: ${missing.length} missing photo files`);
     fs.renameSync(partial, target);
   } finally {
     if (!db) conn.close();
@@ -113,7 +117,8 @@ export function createBackup(config, { kind = 'manual', db } = {}) {
 function photoPathsIn(dbFile) {
   const db = new DatabaseSync(dbFile, { readOnly: true });
   try {
-    return db.prepare('SELECT file_path, thumb_path FROM photos').all()
+    const hasThumbs = db.prepare('PRAGMA table_info(photos)').all().some((c) => c.name === 'thumb_path');
+    return db.prepare(`SELECT file_path${hasThumbs ? ', thumb_path' : ''} FROM photos`).all()
       .flatMap((r) => [r.file_path, r.thumb_path]).filter(Boolean);
   } finally {
     db.close();
@@ -168,31 +173,48 @@ function serverLooksRunning(config) {
 
 // Replaces the live database with a backup and copies back any photos it needs.
 // The current database is saved first as a "before-restore" backup, so a restore can be undone.
-export function restoreBackup(config, name = 'latest', { force = false } = {}) {
+export function restoreBackup(config, name = 'latest', { force = false, db, beforeReplace } = {}) {
   if (!force && serverLooksRunning(config)) {
     throw new Error('The app seems to be running. Stop it first (docker compose stop), or pass --force.');
   }
   const snap = resolveSnapshot(config, name);
   const source = path.join(snapshotsDir(config), snap.name);
-  const bills = checkSnapshot(source);
+  checkSnapshot(source);
   // Copied aside first: the safety backup below prunes old safety copies, which may include the one being restored.
   const tmp = `${config.dbFile}.restoring`;
-  fs.copyFileSync(source, tmp);
-
   let safety = null;
   let photos;
+  let bills;
   try {
-    if (fs.existsSync(config.dbFile)) safety = createBackup(config, { kind: 'before-restore' }).name;
+    for (const ext of ['', '-wal', '-shm']) fs.rmSync(tmp + ext, { force: true });
+    fs.copyFileSync(source, tmp);
+    const candidate = openDb(tmp, { timeZone: config.timeZone });
+    try {
+      createRepo(candidate);
+      const broken = candidate.prepare('PRAGMA foreign_key_check').all();
+      if (broken.length) throw new Error(`Backup has ${broken.length} broken links`);
+      candidate.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      candidate.close();
+    }
+    bills = checkSnapshot(tmp);
+    const missing = photoPathsIn(tmp).filter((p) =>
+      !fs.existsSync(path.join(photoMirror(config), p)) && !fs.existsSync(path.join(config.photosDir, p)));
+    if (missing.length) throw new Error(`Backup is incomplete: ${missing.length} missing photo files`);
     photos = mirror(photoMirror(config), config.photosDir);
-  } catch (err) {
+    if (photoPathsIn(tmp).some((p) => !fs.existsSync(path.join(config.photosDir, p)))) {
+      throw new Error('Backup is incomplete: missing photo files');
+    }
+    if (fs.existsSync(config.dbFile)) safety = createBackup(config, { kind: 'before-restore', db }).name;
+    beforeReplace?.();
+    for (const ext of ['-wal', '-shm']) fs.rmSync(config.dbFile + ext, { force: true });
+    fs.renameSync(tmp, config.dbFile);
+  } finally {
     fs.rmSync(tmp, { force: true });
-    throw err;
+    for (const ext of ['-wal', '-shm']) fs.rmSync(tmp + ext, { force: true });
   }
-  for (const ext of ['-wal', '-shm']) fs.rmSync(config.dbFile + ext, { force: true });
-  fs.renameSync(tmp, config.dbFile);
 
-  const missing = photoPathsIn(config.dbFile).filter((p) => !fs.existsSync(path.join(config.photosDir, p)));
-  return { restored: snap.name, bills, photosCopied: photos.copied, safetyBackup: safety, missingPhotos: missing };
+  return { restored: snap.name, bills, photosCopied: photos.copied, safetyBackup: safety, missingPhotos: [] };
 }
 
 let running = null;

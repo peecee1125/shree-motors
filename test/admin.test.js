@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { request } from 'node:http';
 import { loadConfig } from '../src/config.js';
 import { createApp } from '../src/app.js';
 import { toCsv, reportParams, findReport } from '../src/reports.js';
+import { createAuthenticator } from './support/authenticator.js';
 
 const PASSWORD = 'correct-horse';
 const ADMIN_PASSWORD = 'admin-password-123';
@@ -116,6 +118,8 @@ test('Admin needs sign-in and the admin password; every admin page is closed wit
   // A made-up or tampered admin cookie does not work.
   p.jar.set('sm_admin', `${Buffer.from(JSON.stringify({ exp: Date.now() + 1e6 })).toString('base64url')}.abc`);
   assert.equal((await p.req('/admin/backups')).headers.get('location'), '/admin');
+  p.jar.set('sm_admin', `payload.${encodeURIComponent('é'.repeat(43))}`);
+  assert.equal((await p.req('/admin/reports')).headers.get('location'), '/admin', 'malformed Unicode signatures are rejected, not thrown');
 });
 
 test('the admin session is its own short-lived cookie, ended by Leave admin or signing out', async (t) => {
@@ -136,12 +140,98 @@ test('the admin session is its own short-lived cookie, ended by Leave admin or s
   await p.req('/logout', { form: {} });
   assert.ok(!p.jar.has('sm_admin'), 'signing out also leaves admin');
 
-  // An admin cookie from before the admin password changed no longer works.
-  const other = await startServer(t);
-  const q = other.phone();
-  await q.login();
-  q.jar.set('sm_admin', p.jar.get('sm_admin') ?? 'x.y');
-  assert.equal((await q.req('/admin/backups')).headers.get('location'), '/admin');
+});
+
+test('Admin expires at exactly one hour, gating GET and form/JSON POST without ending workshop sign-in', async (t) => {
+  const server = await startServer(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const p = await adminPhone(server);
+  const id = server.app.repo.listDevices()[0].id;
+  t.mock.timers.tick(3600000 - 1);
+  assert.equal((await p.req('/admin/reports')).status, 200);
+  assert.equal((await p.req(`/admin/devices/${id}/rename`, { form: { label: 'Before expiry' } })).status, 303);
+  t.mock.timers.tick(1);
+  assert.equal((await p.req('/admin/reports')).headers.get('location'), '/admin');
+  assert.equal((await p.req(`/admin/devices/${id}/rename`, { form: { label: 'Forbidden' } })).status, 403);
+  for (const url of ['/admin/passkeys/options', '/admin/passkeys']) {
+    const res = await p.req(url, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } });
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { error: 'admin_required' });
+  }
+  assert.equal(server.app.repo.getDevice(id).label, 'Before expiry');
+  assert.ok(await p.signedIn());
+  assert.equal((await p.admin()).status, 303);
+  assert.equal((await p.req('/admin/reports')).status, 200);
+});
+
+test('rotating only the admin password invalidates a real grant for GET and POST', async (t) => {
+  const env = { SESSION_SECRET: 'same-session-secret-for-rotation' };
+  const before = await startServer(t, env);
+  const p = await adminPhone(before);
+  const token = p.jar.get('sm_admin');
+  const after = await startServer(t, { ...env, ADMIN_PASSWORD: 'new-admin-password-123' });
+  const q = after.phone();
+  q.jar.set('sm_session', p.jar.get('sm_session'));
+  q.jar.set('sm_admin', token);
+  assert.ok(await q.signedIn(), 'workshop password and secret did not change');
+  assert.equal((await q.req('/admin/reports')).headers.get('location'), '/admin');
+  assert.equal((await q.req('/admin/devices/1/rename', { form: { label: 'Forbidden' } })).status, 403);
+  assert.equal((await q.admin('new-admin-password-123')).status, 303);
+  assert.equal((await q.req('/admin/reports')).status, 200);
+});
+
+test('remote device signout cannot resurrect Admin through workshop-only re-login', async (t) => {
+  const server = await startServer(t);
+  const lost = await adminPhone(server);
+  const office = await adminPhone(server);
+  const id = JSON.parse(Buffer.from(lost.jar.get('sm_session').split('.')[0], 'base64url')).d;
+  await new Promise((r) => setTimeout(r, 5));
+  await office.req(`/admin/devices/${id}/signout`, { form: {} });
+  assert.ok(!(await lost.signedIn()));
+  await new Promise((r) => setTimeout(r, 5));
+  await lost.login();
+  assert.ok(await lost.signedIn());
+  assert.equal((await lost.req('/admin/reports')).headers.get('location'), '/admin');
+  assert.equal((await lost.req(`/admin/devices/${id}/rename`, { form: { label: 'Forbidden' } })).status, 403);
+  assert.equal((await lost.admin()).status, 303);
+});
+
+test('passkey registration preserves the original Admin deadline, and removal cannot resurrect its grant', async (t) => {
+  const server = await startServer(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  for (const remote of [false, true]) {
+    const p = await adminPhone(server);
+    const exp = JSON.parse(Buffer.from(p.jar.get('sm_admin').split('.')[0], 'base64url')).exp;
+    t.mock.timers.tick(1000);
+    const options = await p.req('/admin/passkeys/options', {
+      method: 'POST', body: '{}', headers: { 'content-type': 'application/json' },
+    });
+    const response = createAuthenticator().register(await options.json(), server.base);
+    const registered = await p.req('/admin/passkeys', {
+      method: 'POST', body: JSON.stringify(response), headers: { 'content-type': 'application/json' },
+    });
+    assert.equal(registered.status, 200);
+    let token = p.jar.get('sm_admin');
+    assert.equal(JSON.parse(Buffer.from(token.split('.')[0], 'base64url')).exp, exp);
+    assert.equal((await p.req('/admin/reports')).status, 200, 'registration retains Admin');
+    if (!remote) {
+      t.mock.timers.tick(exp - Date.now());
+      assert.equal((await p.req('/admin/reports')).headers.get('location'), '/admin', 'registration did not extend the deadline');
+      assert.equal((await p.req('/admin/passkeys/options', { form: {} })).status, 403);
+      await p.admin();
+      token = p.jar.get('sm_admin');
+    }
+    const id = JSON.parse(Buffer.from(p.jar.get('sm_session').split('.')[0], 'base64url')).pk;
+    const remover = remote ? await adminPhone(server) : p;
+    await remover.req(`/admin/passkeys/${id}/remove`, { form: {} });
+    if (!remote) assert.ok(!p.jar.has('sm_admin'), 'own removal clears Admin too');
+    assert.ok(!(await p.signedIn()));
+    t.mock.timers.tick(1);
+    await p.login();
+    p.jar.set('sm_admin', token);
+    assert.equal((await p.req('/admin/reports')).headers.get('location'), '/admin');
+    assert.equal((await p.req('/admin/passkeys/options', { form: {} })).status, 403);
+  }
 });
 
 test('wrong admin passwords count towards the sign-in lockout', async (t) => {
@@ -244,6 +334,163 @@ test('a backup from a newer app version is not restored, and nothing changes', a
   assert.equal((await p.page('/admin/backups')).match(/before-restore/), null);
 });
 
+test('restore validates migration and links before replacing the open database', async (t) => {
+  const server = await startServer(t);
+  const p = await adminPhone(server);
+  await p.addBill('MH12AB1234');
+  await p.req('/admin/backups', { form: {} });
+  const name = (await p.page('/admin/backups')).match(/\/admin\/backups\/(shree-motors-[\w-]+\.db)\/restore/)[1];
+  await p.addBill('KA01XY9999');
+  const original = server.app.db;
+  const snap = new DatabaseSync(path.join(server.config.backupDir, 'snapshots', name));
+  snap.exec(`PRAGMA foreign_keys = OFF;
+    ALTER TABLE devices DROP COLUMN signed_out_at; PRAGMA user_version = 5;
+    INSERT INTO photos (bill_id, position, file_path, mime_type, size_bytes)
+      VALUES (999, 1, 'orphan.jpg', 'image/jpeg', 1)`);
+  snap.close();
+
+  const res = await p.req(`/admin/backups/${name}/restore`, { form: { confirm: 'RESTORE' } });
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /broken links/);
+  assert.equal(server.app.db, original);
+  assert.ok(await p.hasCar('KA01XY9999'));
+  assert.ok(await p.hasCar('MH12AB1234'));
+  assert.ok(await p.addBill('GJ05QW0001'));
+  assert.ok(!fs.existsSync(`${server.config.dbFile}.restoring`));
+  assert.ok(!(await p.page('/admin/backups')).includes('before-restore'));
+});
+
+test('restore recovers from staging copy, replacement rename and final open failures', async (t) => {
+  for (const failure of ['copy', 'rename', 'open']) {
+    await t.test(failure, async (t) => {
+      const server = await startServer(t);
+      const p = await adminPhone(server);
+      await p.addBill('MH12AB1234');
+      await p.req('/admin/backups', { form: {} });
+      const name = (await p.page('/admin/backups')).match(/\/admin\/backups\/(shree-motors-[\w-]+\.db)\/restore/)[1];
+      await p.addBill('KA01XY9999');
+      const original = server.app.db;
+      let replaced = false;
+      let failed = false;
+      const copy = fs.copyFileSync;
+      const rename = fs.renameSync;
+      const exec = DatabaseSync.prototype.exec;
+      t.mock.method(fs, 'copyFileSync', function (from, to, ...args) {
+        if (failure === 'copy' && to === `${server.config.dbFile}.restoring`) {
+          fs.writeFileSync(to, 'interrupted copy');
+          throw new Error('simulated staging copy failure');
+        }
+        return copy.call(this, from, to, ...args);
+      });
+      t.mock.method(fs, 'renameSync', function (from, to) {
+        if (from === `${server.config.dbFile}.restoring` && to === server.config.dbFile) {
+          if (failure === 'rename') throw new Error('simulated replacement rename failure');
+          replaced = true;
+        }
+        return rename.call(this, from, to);
+      });
+      t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+        if (failure === 'open' && replaced && !failed && sql.includes('PRAGMA journal_mode = WAL')) {
+          failed = true;
+          throw new Error('simulated final open failure');
+        }
+        return exec.call(this, sql);
+      });
+      const res = await p.req(`/admin/backups/${name}/restore`, { form: { confirm: 'RESTORE' } });
+      assert.equal(res.status, 400);
+      assert.match(await res.text(), /simulated .* failure/);
+      if (failure === 'copy') assert.equal(server.app.db, original);
+      if (failure === 'open') assert.ok(failed, 'fault occurs after replacement');
+      assert.ok(await p.hasCar('KA01XY9999'), 'original post-backup data survives');
+      assert.ok(await p.hasCar('MH12AB1234'));
+      assert.ok(await p.addBill('GJ05QW0001'), 'repository remains writable');
+      for (const suffix of ['.restoring', '.restoring-wal', '.restoring-shm', '.rollback']) {
+        assert.ok(!fs.existsSync(server.config.dbFile + suffix), suffix);
+      }
+    });
+  }
+});
+
+test('restore migrates a valid older candidate before installing it', async (t) => {
+  const server = await startServer(t);
+  const p = await adminPhone(server);
+  await p.addBill('MH12AB1234');
+  await p.req('/admin/backups', { form: {} });
+  const name = (await p.page('/admin/backups')).match(/\/admin\/backups\/(shree-motors-[\w-]+\.db)\/restore/)[1];
+  const snap = new DatabaseSync(path.join(server.config.backupDir, 'snapshots', name));
+  snap.exec('ALTER TABLE devices DROP COLUMN signed_out_at; PRAGMA user_version = 5');
+  snap.close();
+  const res = await p.req(`/admin/backups/${name}/restore`, { form: { confirm: 'RESTORE' } });
+  assert.equal(res.headers.get('location'), '/admin/backups?done=restored');
+  assert.equal(server.app.db.prepare('PRAGMA user_version').get().user_version, 6);
+  assert.ok(await p.hasCar('MH12AB1234'));
+  assert.ok(await p.addBill('GJ05QW0001'));
+});
+
+test('restore refuses missing photos and thumbnails without changing the live database', async (t) => {
+  const server = await startServer(t);
+  const p = await adminPhone(server);
+  await p.addBill('MH12AB1234');
+  const originalPhoto = server.app.db.prepare('SELECT file_path FROM photos').get().file_path;
+  const thumbnail = `${originalPhoto}-thumb.jpg`;
+  fs.writeFileSync(path.join(server.config.photosDir, thumbnail), 'thumbnail');
+  server.app.db.prepare('UPDATE photos SET thumb_path = ?').run(thumbnail);
+  await p.req('/admin/backups', { form: {} });
+  const name = (await p.page('/admin/backups')).match(/\/admin\/backups\/(shree-motors-[\w-]+\.db)\/restore/)[1];
+  await p.addBill('KA01XY9999');
+  const original = server.app.db;
+  for (const file of [originalPhoto, thumbnail]) {
+    fs.rmSync(path.join(server.config.photosDir, file));
+    fs.rmSync(path.join(server.config.backupDir, 'photos', file));
+  }
+  const res = await p.req(`/admin/backups/${name}/restore`, { form: { confirm: 'RESTORE' } });
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /incomplete: 2 missing photo files/);
+  assert.equal(server.app.db, original);
+  assert.ok(await p.hasCar('KA01XY9999'));
+  assert.ok(await p.addBill('GJ05QW0001'));
+  assert.ok(!fs.existsSync(`${server.config.dbFile}.restoring`));
+});
+
+test('an upload spanning restore is cancelled with a retry message', async (t) => {
+  const server = await startServer(t);
+  const admin = await adminPhone(server);
+  await admin.addBill('MH12AB1234');
+  await admin.req('/admin/backups', { form: {} });
+  const name = (await admin.page('/admin/backups')).match(/\/admin\/backups\/(shree-motors-[\w-]+\.db)\/restore/)[1];
+  const uploader = server.phone('Other phone');
+  await uploader.login();
+  const before = fs.readdirSync(server.config.photosDir, { recursive: true }).filter((f) => f.endsWith('.jpg')).length;
+  const boundary = 'restore-regression';
+  const prefix = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="reg"\r\n\r\nKA01XY9999\r\n--${boundary}\r\nContent-Disposition: form-data; name="photos"; filename="p.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`), JPEG]);
+  const suffix = Buffer.from(`\r\n--${boundary}--\r\n`);
+  let upload;
+  const response = new Promise((resolve, reject) => {
+    upload = request(`${server.base}/bills`, { method: 'POST', headers: {
+      cookie: [...uploader.jar].map(([k, v]) => `${k}=${v}`).join('; '),
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+      'content-length': prefix.length + suffix.length,
+    } }, (res) => { res.resume(); resolve(res); });
+    upload.on('error', reject);
+    upload.write(prefix);
+  });
+  t.after(() => upload.destroy());
+  for (let i = 0; i < 100; i++) {
+    if (fs.readdirSync(server.config.photosDir, { recursive: true }).filter((f) => f.endsWith('.jpg')).length > before) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(fs.readdirSync(server.config.photosDir, { recursive: true }).filter((f) => f.endsWith('.jpg')).length, before + 1);
+  const restored = await admin.req(`/admin/backups/${name}/restore`, { form: { confirm: 'RESTORE' } });
+  assert.equal(restored.headers.get('location'), '/admin/backups?done=restored');
+  upload.end(suffix);
+  const res = await response;
+  assert.equal(res.statusCode, 303);
+  assert.match(res.headers.location, /error=restored/);
+  assert.match(await uploader.page(res.headers.location), /A backup was restored while uploading/);
+  assert.ok(!(await admin.hasCar('KA01XY9999')));
+  assert.ok(await uploader.addBill('KA01XY9999'), 'retry identifies a device in the restored database');
+});
+
 test('reports show as tables and download as CSV for Excel', async (t) => {
   const server = await startServer(t);
   const p = await adminPhone(server);
@@ -290,12 +537,42 @@ test('CSV cells that look like formulas are made harmless; report dates are chec
   const csv = toCsv([['a', 'A'], ['b', 'B']], [{ a: '=HYPERLINK("x")', b: '+1' }, { a: '@SUM(A1)', b: 'plain, "quoted"' }]);
   assert.ok(csv.startsWith('\uFEFFA,B\r\n'));
   assert.equal(csv, '\uFEFFA,B\r\n"\'=HYPERLINK(""x"")",\'+1\r\n\'@SUM(A1),"plain, ""quoted"""\r\n');
+  assert.equal(toCsv([['value', 'Value']], [
+    { value: null }, { value: 'first\r\nsecond' }, { value: '-1' }, { value: '\t=1' }, { value: '\r=1' },
+  ]), '\uFEFFValue\r\n\r\n"first\r\nsecond"\r\n\'-1\r\n\'\t=1\r\n"\'\r=1"\r\n');
 
   const report = findReport('bill-list');
   const ctx = { timeZone: 'Asia/Kolkata' };
   assert.deepEqual(reportParams(report, { from: '2026-02-10', to: '2026-01-01' }, ctx), { from: '2026-01-01', to: '2026-02-10' });
   const fallback = reportParams(report, { from: "2026-01-01' OR 1=1", to: 'x' }, ctx);
   assert.match(fallback.from, /^\d{4}-\d{2}-01$/);
+});
+
+test('report preview caps at 500 but its filtered CSV includes every active row and quoted phone names', async (t) => {
+  const server = await startServer(t);
+  const p = await adminPhone(server);
+  const device = server.app.repo.listDevices()[0].id;
+  server.app.repo.renameDevice(device, 'Office, "A"');
+  for (let i = 0; i < 501; i++) {
+    server.app.repo.createBill('MH12AB1234', i === 500 ? '2026-01-31' : '2026-01-01', '2026-02-01', [], { deviceId: device });
+  }
+  const deleted = server.app.repo.createBill('MH12AB1234', '2026-01-15', '2026-02-01', []);
+  server.app.repo.deleteBill(deleted);
+  server.app.repo.createBill('MH12AB1234', '2025-12-31', '2026-02-01', []);
+  server.app.repo.createBill('MH12AB1234', '2026-02-01', '2026-02-01', []);
+  const query = '?from=2026-01-01&to=2026-01-31';
+  const page = await p.page(`/admin/reports/bill-list${query}`);
+  assert.match(page, /501 rows; showing the first 500/);
+  assert.equal((page.match(/<tbody>[\s\S]*?<\/tbody>/)[0].match(/<tr>/g) ?? []).length, 500);
+  assert.match(page, /bill-list\.csv\?from=2026-01-01&amp;to=2026-01-31/);
+  const csv = await p.req(`/admin/reports/bill-list.csv${query}`);
+  const bytes = Buffer.from(await csv.arrayBuffer());
+  assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+  const lines = bytes.toString('utf8').split('\r\n');
+  assert.equal(lines.length, 503, 'header, all 501 rows, trailing CRLF');
+  assert.match(lines[501], /^501,MH 12 AB 1234,2026-01-31,/);
+  assert.match(lines[1], /"Office, ""A"""/);
+  assert.ok(!lines.some((line) => line.startsWith(`${deleted},`)));
 });
 
 test('phones: listed with what they did, renamed safely, and signed out remotely', async (t) => {

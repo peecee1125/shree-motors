@@ -114,6 +114,7 @@ const STRINGS = {
   err_passkey_add: ['Could not add the passkey. Please try again.', 'पासकी नहीं जुड़ी। फिर से कोशिश करें।'],
   err_passkey_exists: ['This phone already has a passkey.', 'इस फ़ोन में पहले से पासकी है।'],
   err_network: ['Could not save. Check internet and try again.', 'सेव नहीं हुआ। इंटरनेट देखें और फिर से कोशिश करें।'],
+  err_restored: ['A backup was restored while uploading. Please upload the bill again.', 'अपलोड के दौरान बैकअप बहाल हुआ। कृपया बिल फिर से अपलोड करें।'],
 };
 
 export const LANGS = ['en', 'hi'];

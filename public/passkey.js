@@ -145,6 +145,10 @@
         location.assign(result.next);
         return;
       } catch (err) {
+        if (err.apiCode === 'admin_required') {
+          location.assign('/admin');
+          return;
+        }
         // The phone refuses when it already holds one of this app's passkeys.
         if (err.name === 'InvalidStateError') showError('passkey_exists');
         else if (!cancelled(err)) showError(codeOf(err, 'passkey_add'));

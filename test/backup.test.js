@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { openDb, createRepo } from '../src/db.js';
 import {
   createBackup, listBackups, verifyBackup, restoreBackup, startBackupSchedule, touchHeartbeat, clearHeartbeat,
@@ -79,6 +80,57 @@ test('later backups only copy new photos', () => {
   assert.equal(createBackup(config).photosCopied, 2);
   nextSecond();
   assert.equal(createBackup(config).photosCopied, 0);
+});
+
+test('an upload committed during the snapshot is mirrored before publication', () => {
+  addBill('MH12AB1234', 'a');
+  const db = openDb(config.dbFile);
+  try {
+    const connection = {
+      prepare(sql) {
+        const statement = db.prepare(sql);
+        return {
+          run(file) {
+            addBill('KA01XY1234', 'b');
+            statement.run(file);
+          },
+        };
+      },
+    };
+    const result = createBackup(config, { db: connection });
+    assert.deepEqual(verifyBackup(config, result.name).missingPhotos, []);
+    assert.equal(verifyBackup(config, result.name).bills, 2);
+  } finally {
+    db.close();
+  }
+});
+
+test('a snapshot with missing photos is not published or allowed to prune good backups', () => {
+  addBill('MH12AB1234', 'a');
+  const good = createBackup(config).name;
+  addBill('KA01XY1234', 'b');
+  fs.rmSync(path.join(config.photosDir, '2026/12/b-thumb.jpg'));
+  nextSecond();
+  assert.throws(() => createBackup({ ...config, backupKeep: 1 }), /incomplete.*missing photo/);
+  assert.deepEqual(listBackups(config).map((b) => b.name), [good]);
+  assert.ok(!fs.readdirSync(path.join(config.backupDir, 'snapshots')).some((f) => f.endsWith('.partial')));
+});
+
+test('a legacy database without thumbnail columns can be backed up and restored', () => {
+  const db = new DatabaseSync(config.dbFile);
+  db.exec(`CREATE TABLE bills (id INTEGER PRIMARY KEY, reg_no TEXT NOT NULL, bill_date TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT, deleted_at TEXT, source TEXT NOT NULL DEFAULT 'manual');
+    CREATE TABLE photos (id INTEGER PRIMARY KEY, bill_id INTEGER NOT NULL REFERENCES bills(id),
+      position INTEGER NOT NULL, file_path TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL);
+    INSERT INTO bills (id, reg_no, created_at) VALUES (1, 'MH12AB1234', '2026-12-26T10:00:00.000Z');
+    INSERT INTO photos VALUES (1, 1, 1, 'a.jpg', 'image/jpeg', 1)`);
+  db.close();
+  fs.writeFileSync(path.join(config.photosDir, 'a.jpg'), 'a');
+  const result = createBackup(config);
+  assert.deepEqual(verifyBackup(config, result.name).missingPhotos, []);
+  nextSecond();
+  assert.deepEqual(restoreBackup(config, result.name).missingPhotos, []);
+  assert.deepEqual(billRegs(), ['MH12AB1234']);
 });
 
 test('verify reports photos missing from the backup', () => {
