@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
-import { openDb, createRepo, SCHEMA_VERSION } from './db.js';
+import { openDb, createRepo } from './db.js';
 import { createAuth, parseCookies } from './auth.js';
 import { translator, LANGS, hasKey } from './i18n.js';
 import { createViews } from './views.js';
@@ -14,7 +14,6 @@ import { hashFile } from './photo-hash.js';
 import { createPasskeyRoutes } from './passkeys.js';
 import { createAdmin } from './admin.js';
 import { todayIn, isIsoDate } from './format.js';
-import { DatabaseSync } from 'node:sqlite';
 
 // Phones convert every photo to JPEG before upload. HEIC (iPhone format) is refused because only Apple
 // browsers can show it.
@@ -346,50 +345,22 @@ export function createApp(config) {
   app.close = () => db.close();
   return app;
 
-  // Validate the staged restore before closing the live connection. In-flight uploads must retry.
+  // Swaps the database for a backup while the app keeps running (see restoreBackup). Uploads that started
+  // before a restore are refused afterwards, so they can't save into the replaced data.
   function restore(name) {
-    const snapshot = new DatabaseSync(path.join(config.backupDir, 'snapshots', name), { readOnly: true });
-    let version;
-    try {
-      version = snapshot.prepare('PRAGMA user_version').get().user_version;
-    } finally {
-      snapshot.close();
-    }
-    if (version > SCHEMA_VERSION) throw new Error('that backup is from a newer version of the app');
-    let closed = false;
-    let keepRollback = false;
-    const rollback = `${config.dbFile}.rollback`;
-    const reconnect = () => {
-      db = open();
-      Object.assign(repo, createRepo(db));
-      app.db = db;
-    };
-    try {
-      const result = restoreBackup(config, name, { force: true, db, beforeReplace: () => {
-        fs.rmSync(rollback, { force: true });
-        db.prepare('VACUUM INTO ?').run(rollback);
-        db.close();
-        closed = true;
-      } });
-      reconnect();
-      restoreGeneration++;
-      return result;
-    } catch (err) {
-      if (closed) {
-        try {
-          try { db.close(); } catch {}
-          for (const ext of ['-wal', '-shm']) fs.rmSync(config.dbFile + ext, { force: true });
-          fs.renameSync(rollback, config.dbFile);
-          reconnect();
-        } catch (recoveryError) {
-          keepRollback = true;
-          throw new Error(`Restore recovery failed; the before-restore backup is retained: ${recoveryError.message}`,
-            { cause: err });
-        }
+    const reopen = () => {
+      const next = open();
+      try {
+        Object.assign(repo, createRepo(next));
+      } catch (err) {
+        next.close();
+        throw err;
       }
-      throw err;
-    } finally {
-      if (!keepRollback) fs.rmSync(rollback, { force: true });
-    }
+      db = next;
+      app.db = next;
+    };
+    const result = restoreBackup(config, name, { force: true, db, beforeReplace: () => db.close(), afterReplace: reopen });
+    restoreGeneration++;
+    return result;
   }
 }

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import { openDb, createRepo } from './db.js';
+import { openDb, createRepo, SCHEMA_VERSION } from './db.js';
 import { stamp, fmtBytes } from './format.js';
 
 const SNAPSHOT_RE = /^shree-motors-(\d{8})-(\d{6})-([a-z-]+)\.db$/;
@@ -18,6 +18,7 @@ const SAFETY_KINDS = ['before-restore', 'before-upgrade'];
 const KEEP_SAFETY = 5;
 
 const snapshotsDir = (config) => path.join(config.backupDir, 'snapshots');
+export const snapshotPath = (config, name) => path.join(snapshotsDir(config), name);
 const photoMirror = (config) => path.join(config.backupDir, 'photos');
 
 function* walk(dir, base = dir) {
@@ -74,7 +75,7 @@ function prune(config) {
     ...regular.slice(config.backupKeep),
     ...SAFETY_KINDS.flatMap((kind) => all.filter((b) => b.kind === kind).slice(KEEP_SAFETY)),
   ];
-  for (const b of remove) fs.rmSync(path.join(snapshotsDir(config), b.name), { force: true });
+  for (const b of remove) fs.rmSync(snapshotPath(config, b.name), { force: true });
   return remove.length;
 }
 
@@ -139,7 +140,7 @@ function checkSnapshot(file) {
 // Checks a backup is readable and that every photo it refers to is in the backup's photo folder.
 export function verifyBackup(config, name = 'latest') {
   const snap = resolveSnapshot(config, name);
-  const file = path.join(snapshotsDir(config), snap.name);
+  const file = snapshotPath(config, snap.name);
   const bills = checkSnapshot(file);
   const missing = photoPathsIn(file).filter((p) => !fs.existsSync(path.join(photoMirror(config), p)));
   return { name: snap.name, bills, missingPhotos: missing };
@@ -169,50 +170,82 @@ function serverLooksRunning(config) {
   }
 }
 
-// Replaces the live database with a backup and copies back any photos it needs.
-// The current database is saved first as a "before-restore" backup, so a restore can be undone.
-export function restoreBackup(config, name = 'latest', { force = false, db, beforeReplace } = {}) {
+// Opens the staged copy the way the app will: it must be from this version of the app or older, upgrade cleanly,
+// and have no broken links. Returns its number of bills.
+function checkCandidate(config, file) {
+  const probe = new DatabaseSync(file, { readOnly: true });
+  let version;
+  try {
+    version = probe.prepare('PRAGMA user_version').get().user_version;
+  } finally {
+    probe.close();
+  }
+  if (version > SCHEMA_VERSION) throw new Error('that backup is from a newer version of the app');
+  const candidate = openDb(file, { timeZone: config.timeZone });
+  try {
+    createRepo(candidate);
+    const broken = candidate.prepare('PRAGMA foreign_key_check').all();
+    if (broken.length) throw new Error(`Backup has ${broken.length} broken links`);
+    candidate.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    return candidate.prepare('SELECT COUNT(*) AS n FROM bills WHERE deleted_at IS NULL').get().n;
+  } finally {
+    candidate.close();
+  }
+}
+
+// Puts `file` in place as the database; `move` renames it, otherwise it is copied.
+function installDb(config, file, { move }) {
+  for (const ext of ['-wal', '-shm']) fs.rmSync(config.dbFile + ext, { force: true });
+  if (move) fs.renameSync(file, config.dbFile);
+  else fs.copyFileSync(file, config.dbFile);
+}
+
+/**
+ * Replaces the database with a backup and copies back any photos it needs. Everything is checked on a staged copy
+ * first; the current database is saved as a "before-restore" backup just before it is replaced.
+ * The running app passes its open connection (`db`), closes it in `beforeReplace` and reopens in `afterReplace`.
+ * If replacing or reopening fails, the before-restore copy is put back (and reopened) before the error is thrown.
+ */
+export function restoreBackup(config, name = 'latest', { force = false, db, beforeReplace, afterReplace } = {}) {
   if (!force && serverLooksRunning(config)) {
     throw new Error('The app seems to be running. Stop it first (docker compose stop), or pass --force.');
   }
   const snap = resolveSnapshot(config, name);
-  const source = path.join(snapshotsDir(config), snap.name);
-  checkSnapshot(source);
+  checkSnapshot(snapshotPath(config, snap.name));
   // Copied aside first: the safety backup below prunes old safety copies, which may include the one being restored.
   const tmp = `${config.dbFile}.restoring`;
+  const removeTmp = () => ['', '-wal', '-shm'].forEach((ext) => fs.rmSync(tmp + ext, { force: true }));
   let safety = null;
   let photos;
   let bills;
   try {
-    for (const ext of ['', '-wal', '-shm']) fs.rmSync(tmp + ext, { force: true });
-    fs.copyFileSync(source, tmp);
-    const candidate = openDb(tmp, { timeZone: config.timeZone });
-    try {
-      createRepo(candidate);
-      const broken = candidate.prepare('PRAGMA foreign_key_check').all();
-      if (broken.length) throw new Error(`Backup has ${broken.length} broken links`);
-      candidate.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    } finally {
-      candidate.close();
-    }
-    bills = checkSnapshot(tmp);
+    removeTmp();
+    fs.copyFileSync(snapshotPath(config, snap.name), tmp);
+    bills = checkCandidate(config, tmp);
     const missing = photoPathsIn(tmp).filter((p) =>
       !fs.existsSync(path.join(photoMirror(config), p)) && !fs.existsSync(path.join(config.photosDir, p)));
     if (missing.length) throw new Error(`Backup is incomplete: ${missing.length} missing photo files`);
     photos = mirror(photoMirror(config), config.photosDir);
-    if (photoPathsIn(tmp).some((p) => !fs.existsSync(path.join(config.photosDir, p)))) {
-      throw new Error('Backup is incomplete: missing photo files');
-    }
     if (fs.existsSync(config.dbFile)) safety = createBackup(config, { kind: 'before-restore', db }).name;
     beforeReplace?.();
-    for (const ext of ['-wal', '-shm']) fs.rmSync(config.dbFile + ext, { force: true });
-    fs.renameSync(tmp, config.dbFile);
+    try {
+      installDb(config, tmp, { move: true });
+      afterReplace?.();
+    } catch (err) {
+      if (!safety) throw err;
+      try {
+        installDb(config, snapshotPath(config, safety), { move: false });
+        afterReplace?.();
+      } catch (recoveryError) {
+        throw new Error(`Restore failed and the previous database could not be put back; it is saved as ${safety} `
+          + `(${recoveryError.message})`, { cause: err });
+      }
+      throw err;
+    }
   } finally {
-    fs.rmSync(tmp, { force: true });
-    for (const ext of ['-wal', '-shm']) fs.rmSync(tmp + ext, { force: true });
+    removeTmp();
   }
-
-  return { restored: snap.name, bills, photosCopied: photos.copied, safetyBackup: safety, missingPhotos: [] };
+  return { restored: snap.name, bills, photosCopied: photos.copied, safetyBackup: safety };
 }
 
 let running = null;
@@ -309,7 +342,6 @@ async function cli(argv) {
       const r = restoreBackup(config, target, { force });
       console.log(`Restored ${r.restored} (${r.bills} bills). Copied back ${r.photosCopied} photo files.`);
       if (r.safetyBackup) console.log(`The previous database was saved as ${r.safetyBackup}.`);
-      if (r.missingPhotos.length) console.log(`Warning: ${r.missingPhotos.length} photo files are still missing.`);
       return;
     }
     default:

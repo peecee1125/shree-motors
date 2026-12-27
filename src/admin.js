@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { parseCookies } from './auth.js';
-import { listBackups, verifyBackup, backupInBackground, isBackupRunning } from './backup.js';
+import { listBackups, verifyBackup, backupInBackground, isBackupRunning, snapshotPath } from './backup.js';
 import { SCHEMA_VERSION } from './db.js';
 import { cleanLabel } from './passkeys.js';
 import { REPORTS, findReport, reportParams, toCsv } from './reports.js';
@@ -168,7 +168,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
 
   router.get('/admin/backups/:name/download', loadBackup, (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.download(path.join(config.backupDir, 'snapshots', req.backup.name), req.backup.name);
+    res.download(snapshotPath(config, req.backup.name), req.backup.name);
   });
 
   router.get('/admin/backups/:name/restore', loadBackup, (req, res) =>

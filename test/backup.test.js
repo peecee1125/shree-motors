@@ -141,7 +141,7 @@ test('a legacy database without thumbnail columns can be backed up and restored'
   const result = createBackup(config);
   assert.deepEqual(verifyBackup(config, result.name).missingPhotos, []);
   nextSecond();
-  assert.deepEqual(restoreBackup(config, result.name).missingPhotos, []);
+  assert.equal(restoreBackup(config, result.name).restored, result.name);
   assert.deepEqual(billRegs(), ['MH12AB1234']);
 });
 
@@ -210,7 +210,6 @@ test('restore brings back the database and deleted photos, saving the current st
   const r = restoreBackup(config, good);
   assert.equal(r.restored, good);
   assert.equal(r.bills, 1);
-  assert.deepEqual(r.missingPhotos, []);
   assert.deepEqual(billRegs(), ['MH12AB1234']);
   assert.equal(fs.readFileSync(path.join(config.photosDir, '2026/12/a.jpg'), 'utf8'), 'photo a');
   assert.ok(!fs.existsSync(`${config.dbFile}-wal`));

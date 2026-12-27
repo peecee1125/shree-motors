@@ -411,7 +411,7 @@ test('restore recovers from staging copy, replacement rename and final open fail
       assert.ok(await p.hasCar('KA01XY9999'), 'original post-backup data survives');
       assert.ok(await p.hasCar('MH12AB1234'));
       assert.ok(await p.addBill('GJ05QW0001'), 'repository remains writable');
-      for (const suffix of ['.restoring', '.restoring-wal', '.restoring-shm', '.rollback']) {
+      for (const suffix of ['.restoring', '.restoring-wal', '.restoring-shm']) {
         assert.ok(!fs.existsSync(server.config.dbFile + suffix), suffix);
       }
     });
