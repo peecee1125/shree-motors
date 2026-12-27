@@ -20,6 +20,8 @@ const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.met
 // Fixed messages shown after an action (?done=...), so nothing from the address bar is echoed back.
 const NOTICES = {
   backup_done: { ok: true, text: 'Backup done.' },
+  backup_incomplete: { ok: false, text: 'Backup saved, but some photo files are missing from the photos folder. '
+    + 'Tap Check on the newest backup to see which.' },
   backup_failed: { ok: false, text: 'The backup failed. See the app log in Portainer.' },
   restored: { ok: true, text: 'Backup restored. The previous database was saved as a "before-restore" backup.' },
   renamed: { ok: true, text: 'Name saved.' },
@@ -143,8 +145,8 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
 
   router.post('/admin/backups', async (req, res) => {
     try {
-      await backupInBackground(config, 'manual');
-      res.redirect(303, '/admin/backups?done=backup_done');
+      const { missingPhotos } = await backupInBackground(config, 'manual');
+      res.redirect(303, `/admin/backups?done=${missingPhotos.length ? 'backup_incomplete' : 'backup_done'}`);
     } catch (err) {
       console.error('Manual backup failed', err);
       res.redirect(303, '/admin/backups?done=backup_failed');

@@ -82,6 +82,8 @@ test('rejects missing photo, bad number, and future date', async () => {
   assert.match((await addBill('MH12AB1234', { photos: 0 })).headers.get('location'), /error=photo&/);
   assert.match((await addBill('12')).headers.get('location'), /error=reg&/);
   assert.match((await addBill('MH12AB1234', { billDate: '2999-01-01' })).headers.get('location'), /error=date&/);
+  assert.match((await addBill('MH12AB1234', { billDate: '2025-02-31' })).headers.get('location'), /error=date&/);
+  assert.equal((await req('/api/same-day?reg=MH12AB1234&date=2025-02-31')).status, 400);
 });
 
 test('search by full number or last 4 characters', async () => {

@@ -73,7 +73,8 @@ export function createAuth(config, {
     if (pk !== undefined && !Number.isSafeInteger(pk)) return null;
     if (d !== undefined && !Number.isSafeInteger(d)) return null;
     const expected = sign(pk ? passkeyKey : passwordKey, payload);
-    if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+    if (Buffer.byteLength(sig) !== Buffer.byteLength(expected)
+      || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     if (!(data.exp > Date.now())) return null;
     if (pk && !passkeyExists(pk)) return null;
     const device = d ?? currentDevice(req);

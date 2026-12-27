@@ -7,6 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { openDb, createRepo } from './db.js';
+import { stamp, fmtBytes } from './format.js';
 
 const SNAPSHOT_RE = /^shree-motors-(\d{8})-(\d{6})-([a-z-]+)\.db$/;
 const HEARTBEAT = '.server-heartbeat';
@@ -18,14 +19,6 @@ const KEEP_SAFETY = 5;
 
 const snapshotsDir = (config) => path.join(config.backupDir, 'snapshots');
 const photoMirror = (config) => path.join(config.backupDir, 'photos');
-
-function stamp(timeZone, date = new Date()) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  }).formatToParts(date).map((x) => [x.type, x.value]));
-  return `${p.year}${p.month}${p.day}-${p.hour}${p.minute}${p.second}`;
-}
 
 function* walk(dir, base = dir) {
   if (!fs.existsSync(dir)) return;
@@ -98,20 +91,25 @@ export function createBackup(config, { kind = 'manual', db } = {}) {
   // Written under another name first, so a backup cut short (e.g. the app stopping) never looks complete.
   const partial = `${target}.partial`;
   let photos;
+  let missing;
   try {
     fs.rmSync(partial, { force: true });
     conn.prepare('VACUUM INTO ?').run(partial);
-    // Snapshot first so uploads committed during the mirror cannot introduce uncopied references.
+    // Photos are copied after the snapshot: an upload saves its file before its database row, so every photo
+    // the snapshot refers to is already on disk. Any still missing was lost from the photos folder; the
+    // database copy is kept anyway (it is what matters most) and the gap is reported.
     photos = mirror(config.photosDir, photoMirror(config));
-    const missing = photoPathsIn(partial).filter((p) => !fs.existsSync(path.join(photoMirror(config), p)));
-    if (missing.length) throw new Error(`Backup is incomplete: ${missing.length} missing photo files`);
+    missing = photoPathsIn(partial).filter((p) => !fs.existsSync(path.join(photoMirror(config), p)));
     fs.renameSync(partial, target);
   } finally {
     if (!db) conn.close();
     fs.rmSync(partial, { force: true });
   }
+  if (missing.length) {
+    console.warn(`Backup ${name}: ${missing.length} photo files are missing from the photos folder, e.g. ${missing[0]}`);
+  }
   const pruned = prune(config);
-  return { name, photosCopied: photos.copied, photoBytes: photos.bytes, pruned };
+  return { name, photosCopied: photos.copied, photoBytes: photos.bytes, pruned, missingPhotos: missing };
 }
 
 function photoPathsIn(dbFile) {
@@ -274,8 +272,6 @@ export function startBackupSchedule(config, log = console) {
   return () => clearInterval(timer);
 }
 
-const fmtBytes = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`);
-
 async function cli(argv) {
   const { resolvePaths } = await import('./config.js');
   const env = process.env;
@@ -298,7 +294,9 @@ async function cli(argv) {
     case 'create': {
       if (!fs.existsSync(config.dbFile)) throw new Error(`No database at ${config.dbFile}`);
       const r = createBackup(config, { kind: 'manual' });
-      return console.log(`Created ${r.name}. Copied ${r.photosCopied} new photo files (${fmtBytes(r.photoBytes)}).`);
+      console.log(`Created ${r.name}. Copied ${r.photosCopied} new photo files (${fmtBytes(r.photoBytes)}).`);
+      if (r.missingPhotos.length) process.exitCode = 1;
+      return;
     }
     case 'verify': {
       const r = verifyBackup(config, target);

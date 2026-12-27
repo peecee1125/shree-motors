@@ -189,7 +189,7 @@ export function openDb(file, { timeZone = 'Asia/Kolkata', beforeUpgrade } = {}) 
 }
 
 // Bills sort by bill date when given, otherwise by upload date.
-const SORT_DATE = `COALESCE(b.bill_date, b.upload_date)`;
+export const SORT_DATE = `COALESCE(b.bill_date, b.upload_date)`;
 const BILLS = `bills b JOIN cars c ON c.id = b.car_id`;
 const BILL_COLUMNS = `b.id, c.reg_no, b.bill_date, b.upload_date, b.created_at,
   (SELECT COUNT(*) FROM photos p WHERE p.bill_id = b.id) AS photo_count,

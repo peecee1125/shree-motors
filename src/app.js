@@ -13,6 +13,7 @@ import { createDevices } from './devices.js';
 import { hashFile } from './photo-hash.js';
 import { createPasskeyRoutes } from './passkeys.js';
 import { createAdmin } from './admin.js';
+import { todayIn, isIsoDate } from './format.js';
 import { DatabaseSync } from 'node:sqlite';
 
 // Phones convert every photo to JPEG before upload. HEIC (iPhone format) is refused because only Apple
@@ -38,7 +39,6 @@ function versionAssets(html) {
 }
 
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') ? n : '/');
-const todayIn = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
 
 export function createApp(config) {
   const open = () => openDb(config.dbFile, {
@@ -63,8 +63,7 @@ export function createApp(config) {
     onRegistered: (req, res, token) => admin.rebindSession(req, res, token) });
   const views = createViews(config);
   const app = express();
-  const isValidBillDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d))
-    && d <= todayIn(config.timeZone) && d >= '1990-01-01';
+  const isValidBillDate = (d) => isIsoDate(d) && d <= todayIn(config.timeZone) && d >= '1990-01-01';
 
   app.set('trust proxy', config.trustProxy);
   app.disable('x-powered-by');
@@ -257,7 +256,7 @@ export function createApp(config) {
   app.get('/api/same-day', (req, res) => {
     const reg = normalizeReg(req.query.reg);
     const date = String(req.query.date || '') || todayIn(config.timeZone);
-    if (!isValidReg(reg) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ count: 0 });
+    if (!isValidReg(reg) || !isIsoDate(date)) return res.status(400).json({ count: 0 });
     res.set('Cache-Control', 'no-store').json({ count: repo.countSameDay(reg, date) });
   });
 

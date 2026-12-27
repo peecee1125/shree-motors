@@ -2,6 +2,7 @@
 // Runs the app on a temporary data folder with sample bills; needs Google Chrome.
 // Usage: npm run screenshots
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { startApp, launchChrome, signIn, enterAdmin, makeBillPhoto, IPHONE_SE_2, PASSWORD } from '../e2e/helpers.js';
 
@@ -25,14 +26,14 @@ async function main() {
   if (!browser) throw new Error('Google Chrome is needed to take screenshots.');
   const srv = await startApp({ BACKUP_HOUR: 'off' });
   fs.mkdirSync(OUT, { recursive: true });
-  for (const f of fs.readdirSync(OUT)) if (f.endsWith('.png')) fs.rmSync(path.join(OUT, f));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-screenshots-'));
 
   try {
     const photo = (name, opts) => makeBillPhoto(browser, path.join(srv.dir, `${name}.jpg`), opts);
     const page = await (await browser.newContext(IPHONE_SE_2)).newPage();
     const shot = async (name, options = {}) => {
       await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({ path: path.join(OUT, `${name}.png`), ...options });
+      await page.screenshot({ path: path.join(work, `${name}.png`), ...options });
       console.log(`  ${name}.png`);
     };
     const photosReady = () => page.waitForFunction(() => !document.querySelector('.preview.busy'));
@@ -161,7 +162,12 @@ async function main() {
     await page.goto(`${srv.url}/admin/backups`);
     await page.getByRole('link', { name: 'Restore', exact: true }).first().click();
     await shot('26-admin-restore-confirm', { fullPage: true });
+
+    // Only now replace the README images, so a failed run never leaves them half-deleted.
+    for (const f of fs.readdirSync(OUT)) if (f.endsWith('.png')) fs.rmSync(path.join(OUT, f));
+    for (const f of fs.readdirSync(work)) fs.copyFileSync(path.join(work, f), path.join(OUT, f));
   } finally {
+    fs.rmSync(work, { recursive: true, force: true });
     await browser.close();
     await srv.stop();
   }

@@ -131,6 +131,9 @@ test('odd session contents are rejected without errors', () => {
   }
   assert.equal(auth.session(reqWith('sm_session=%%%')), null);
   assert.equal(auth.session(reqWith('sm_session=.')), null);
+  // Same number of characters as a real signature, but more bytes.
+  const [payload] = cookieFor(auth).split('=')[1].split('.');
+  assert.equal(auth.session(reqWith(`sm_session=${payload}.${encodeURIComponent('é'.repeat(43))}`)), null);
 });
 
 test('recordFailure and clearFailures drive the same lockout as wrong passwords', () => {
