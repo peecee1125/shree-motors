@@ -1,14 +1,14 @@
-# Shree Motors on a TerraMaster NAS. All settings come from the .env file next to this one.
+# Shree Motors stack for Portainer (or `docker compose up -d` over SSH).
+# Settings come from Portainer's "Environment variables" (or a .env file next to this one); see .env.example.
 services:
   shree-motors:
-    build: .
-    image: shree-motors:latest
+    image: ghcr.io/peecee1125/shree-motors:${IMAGE_TAG:-latest}
     container_name: shree-motors
     restart: unless-stopped
-    # Runs as this NAS user, so files in the folders below belong to that user (see README).
-    user: "${PUID:-1000}:${PGID:-1000}"
     environment:
-      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
       APP_TZ: ${APP_TZ:-Asia/Kolkata}
       DEFAULT_LANG: ${DEFAULT_LANG:-en}
       SESSION_DAYS: ${SESSION_DAYS:-30}
@@ -17,21 +17,9 @@ services:
       MAX_PHOTO_MB: ${MAX_PHOTO_MB:-20}
       MAX_PHOTOS_PER_BILL: ${MAX_PHOTOS_PER_BILL:-10}
     ports:
-      - "${HOST_PORT:-3000}:3000"
+      - "${HOST_PORT:-3200}:3000"
     volumes:
-      # NAS folder : folder inside the container. Only change the left side (in .env).
-      - ${DB_PATH:?Set DB_PATH in .env}:/data/db
-      - ${PHOTOS_PATH:?Set PHOTOS_PATH in .env}:/data/photos
-      - ${BACKUP_PATH:?Set BACKUP_PATH in .env}:/data/backups
-
-  # Optional: Cloudflare tunnel for the public URL. Start with: docker compose --profile tunnel up -d
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: shree-motors-tunnel
-    restart: unless-stopped
-    profiles: ["tunnel"]
-    command: tunnel --no-autoupdate run
-    environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
-    depends_on:
-      - shree-motors
+      # NAS folder : folder inside the container. Only change the left side.
+      - ${DB_PATH:-/Volume1/ShreeMotorsApp/db}:/data/db
+      - ${PHOTOS_PATH:-/Volume1/ShreeMotorsApp/photos}:/data/photos
+      - ${BACKUP_PATH:-/Volume1/ShreeMotorsApp/backups}:/data/backups

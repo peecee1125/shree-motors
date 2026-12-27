@@ -61,94 +61,62 @@ npm run dev
 Open <http://localhost:3000>, or `http://<this-computer's-ip>:3000` from a phone on the same Wi‑Fi.
 Data is kept in `./data` unless `DATA_DIR`, `PHOTOS_DIR` or `BACKUP_DIR` are set.
 
-## Install on a TerraMaster NAS (Docker)
+## Install on a TerraMaster NAS (Docker + Portainer)
 
-These steps work on TerraMaster models running TOS 5 or TOS 6, Intel or ARM. The app image is built on the NAS itself.
+GitHub builds the app image automatically on every push to `main` and publishes it as
+`ghcr.io/peecee1125/shree-motors` (Intel/AMD NAS models such as the F4-424 Max). Portainer pulls that image; nothing is
+built on the NAS.
 
-### 1. Prepare the NAS
+| Where | What |
+|---|---|
+| `/Volume2/docker/shree-motors/` | `docker-compose.yml` and `.env` (the stack definition) |
+| `/Volume1/ShreeMotorsApp/db` | database (small) |
+| `/Volume1/ShreeMotorsApp/photos` | bill photos (grows ~0.5 MB per page) |
+| `/Volume1/ShreeMotorsApp/backups` | automatic backups |
 
-1. In **App Center**, install **Docker Manager** (called Docker Engine on some TOS versions).
-2. In **Control Panel**, enable **SSH** (under the Terminal / SSH settings). You'll use it for the commands below.
-3. Decide where the three kinds of data go. They can be on different volumes. Keeping backups on a different disk than the
-   photos protects you if one disk fails.
+### 1. Prepare the NAS (once)
 
-   | What | Example NAS folder | Setting in `.env` |
-   |---|---|---|
-   | Database (small) | `/Volume1/docker/shree-motors/db` | `DB_PATH` |
-   | Bill photos (grows ~0.5 MB per page) | `/Volume1/docker/shree-motors/photos` | `PHOTOS_PATH` |
-   | Backups | `/Volume2/backups/shree-motors` | `BACKUP_PATH` |
+1. Find the NAS user that should own the files. Over SSH run `id <your-nas-username>` and note `uid` and `gid`.
+2. Create the stack folder and copy in [docker-compose.yml](docker-compose.yml) and [.env.example](.env.example)
+   (renamed to `.env`), e.g. with File Manager. Edit `.env`:
+   - `APP_PASSWORD`: 12+ characters.
+   - `PUID` / `PGID`: the `uid` / `gid` from step 1.
+   - Everything else already defaults to the folders above and port `3200`.
 
-### 2. Copy the app to the NAS
+The data folders don't need to exist; the container creates them and gives them to `PUID:PGID` on first start.
 
-Connect with SSH (`ssh admin@<nas-ip>`), then either:
+### 2. Create the stack in Portainer
 
-```sh
-# with git
-cd /Volume1/docker
-git clone https://github.com/peecee1125/shree-motors.git
-cd shree-motors
-```
+1. **Stacks → Add stack**, name it `shree-motors`.
+2. **Web editor**: paste the contents of `docker-compose.yml`.
+3. **Environment variables**: click **Load variables from .env file** and upload your `.env` (Portainer reads it from
+   your computer, so download it from File Manager first), or add `APP_PASSWORD`, `PUID` and `PGID` by hand.
+4. **Deploy the stack**.
 
-or download the ZIP from GitHub (**Code → Download ZIP**), upload it with TOS **File Manager** to
-`/Volume1/docker/`, unzip it there, and `cd` into the folder.
+Check the container's **Logs** in Portainer: it prints the three folders in use. Open `http://<nas-ip>:3200` from a
+phone on the same Wi‑Fi and sign in.
 
-### 3. Configure
+### 3. Public URL (existing Cloudflare tunnel)
 
-```sh
-cp .env.example .env
-vi .env          # or edit it from File Manager
-```
+In Cloudflare **Zero Trust → Networks → Tunnels**, open your tunnel and add a **public hostname**
+(e.g. `bills.example.com`) with service **`http://<nas-ip>:3200`**. If your `cloudflared` container is on the same
+Docker network as this stack, `http://shree-motors:3000` also works.
 
-Set at least:
+The app trusts the tunnel's forwarded headers automatically (it comes from a private address), so sign-in cookies are
+marked secure over HTTPS and login limits apply per real visitor.
 
-- `APP_PASSWORD`: 12+ characters (required in Docker).
-- `DB_PATH`, `PHOTOS_PATH`, `BACKUP_PATH`: the NAS folders from step 1.
-- `PUID` / `PGID`: the NAS user that should own the files. Run `id` over SSH and use its `uid` and `gid`.
-
-Create the folders and give that user access:
-
-```sh
-source .env
-sudo mkdir -p "$DB_PATH" "$PHOTOS_PATH" "$BACKUP_PATH"
-sudo chown -R "$PUID:$PGID" "$DB_PATH" "$PHOTOS_PATH" "$BACKUP_PATH"
-```
-
-### 4. Start
-
-```sh
-sudo docker compose up -d --build
-sudo docker compose logs -f shree-motors     # Ctrl+C to stop watching
-```
-
-The log shows the three folders in use. Open `http://<nas-ip>:3000` (or your `HOST_PORT`) from a phone on the
-same network to check it works. If your TOS version uses Docker Manager **Projects** instead of SSH, create a project
-from this folder; it uses the same `docker-compose.yml` and `.env`.
-
-### 5. Public URL with Cloudflare Tunnel
-
-1. In Cloudflare **Zero Trust → Networks → Tunnels**, create a tunnel and copy its token.
-2. Add a public hostname (e.g. `bills.example.com`) with service `http://shree-motors:3000`.
-3. Put the token in `.env` as `CLOUDFLARE_TUNNEL_TOKEN=...`, then:
-
-   ```sh
-   sudo docker compose --profile tunnel up -d
-   ```
-
-If you already run `cloudflared` elsewhere on the NAS, skip the token and point the hostname at `http://<nas-ip>:3000` instead.
-
-### 6. On the iPhones
+### 4. On the iPhones
 
 Open the public URL in Safari, sign in, then **Share → Add to Home Screen**. It then opens full-screen like an app.
 
 ### Updating the app
 
-```sh
-cd /Volume1/docker/shree-motors
-git pull                      # or upload the new ZIP over the old files (keep your .env)
-sudo docker compose up -d --build
-```
+Push to `main`, wait for the **Test and publish image** action on GitHub to finish, then in Portainer open the stack and
+click **Update the stack** with **Re-pull image** turned on. Bills and photos live in the NAS folders, so updates
+don't touch them.
 
-Bills and photos are in the NAS folders, not in the container, so updates don't touch them.
+To stay on a known version, set `IMAGE_TAG` to one of the `sha-…` tags listed under the repo's **Packages**, and set it
+back to `latest` later.
 
 ## Backup and restore
 
@@ -167,32 +135,31 @@ app to a USB disk or cloud storage.
 
 ### Commands
 
-On the NAS:
+In Portainer open the `shree-motors` container → **Console** → **Connect**, or over SSH:
 
 ```sh
-cd /Volume1/docker/shree-motors
-
 # list backups
-sudo docker compose exec shree-motors node src/backup.js list
+sudo docker exec shree-motors backup list
 
 # make a backup now
-sudo docker compose exec shree-motors node src/backup.js create
+sudo docker exec shree-motors backup create
 
 # check a backup is complete and readable ("latest" or a name from the list)
-sudo docker compose exec shree-motors node src/backup.js verify latest
+sudo docker exec shree-motors backup verify latest
 ```
 
 Running locally with Node, use `npm run backup -- list` (or `create`, `verify`, `restore`).
 
 ### Restore
 
-The app must be stopped while restoring:
+The app must be stopped while restoring. Over SSH:
 
 ```sh
-sudo docker compose stop shree-motors
-sudo docker compose run --rm shree-motors node src/backup.js restore latest
-#   or a specific one:  ... restore shree-motors-20261226-020000-auto.db
-sudo docker compose start shree-motors
+cd /Volume2/docker/shree-motors
+sudo docker stop shree-motors
+sudo docker compose run --rm --no-deps shree-motors backup restore latest
+#   or a specific one:  ... backup restore shree-motors-20261226-020000-auto.db
+sudo docker start shree-motors
 ```
 
 Restore:
@@ -204,20 +171,21 @@ Restore:
 
 If the app is still running, restore refuses to run.
 
-**Moving to a new NAS or disk:** install as above with an empty `DB_PATH` and `PHOTOS_PATH`, point `BACKUP_PATH` at a copy
+**Moving to a new NAS or disk:** install as above with empty `db` and `photos` folders, point `BACKUP_PATH` at a copy
 of the old backup folder, then run the restore steps.
 
 ## Configuration reference
 
-All settings go in `.env`. See [.env.example](.env.example) for the full list with comments.
+All settings go in `.env` (or Portainer's environment variables). See [.env.example](.env.example) for the full list with comments.
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `APP_PASSWORD` | (required) | Shared password: 8+ characters locally, 12+ in Docker |
-| `DB_PATH` / `PHOTOS_PATH` / `BACKUP_PATH` | (required in Docker) | NAS folders for database, photos and backups |
+| `DB_PATH` / `PHOTOS_PATH` / `BACKUP_PATH` | `/Volume1/ShreeMotorsApp/db`, `…/photos`, `…/backups` | NAS folders for database, photos and backups (Docker) |
 | `DATA_DIR` / `PHOTOS_DIR` / `BACKUP_DIR` | `./data`, `./data/photos`, `./data/backups` | Same, when running with Node directly |
-| `PUID` / `PGID` | `1000` | NAS user and group the container runs as |
-| `HOST_PORT` | `3000` | Port on the NAS |
+| `PUID` / `PGID` | `1000` | NAS user and group that own the data folders (Docker) |
+| `HOST_PORT` | `3200` | Port on the NAS (Docker) |
+| `IMAGE_TAG` | `latest` | Image version to run (Docker) |
 | `BACKUP_HOUR` | `2` | Hour (0–23, India time) for the nightly backup, or `off` |
 | `BACKUP_KEEP` | `30` | Database backups to keep |
 | `SESSION_DAYS` | `30` | Days a phone stays signed in |
