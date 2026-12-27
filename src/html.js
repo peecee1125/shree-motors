@@ -49,3 +49,7 @@ const ICONS = {
 export function icon(name, cls = 'icon') {
   return raw(`<svg class="${cls}" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`);
 }
+
+// JSON for <script type="application/json">, safe against "</script>".
+export const jsonData = (id, data) =>
+  raw(`<script id="${id}" type="application/json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`);

@@ -1,19 +1,7 @@
 // Admin reports: each is one SQL query, shown as a table and downloadable as CSV for Excel.
 import { formatReg } from './reg.js';
-
-const SORT_DATE = 'COALESCE(b.bill_date, b.upload_date)';
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-const today = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
-
-// "2026-12-27T08:30:00.000Z" -> "2026-12-27 14:00" in the workshop's time zone (sorts well in Excel).
-export function localTime(iso, timeZone) {
-  if (!iso) return '';
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
-}
+import { SORT_DATE } from './db.js';
+import { todayIn, isIsoDate, localTime } from './format.js';
 
 export const REPORTS = [
   {
@@ -51,7 +39,7 @@ export const REPORTS = [
     title: 'Bill list for dates',
     description: 'Every bill between two dates (by bill date, or upload date when there is none), with a link to it.',
     params: [['from', 'From'], ['to', 'To']],
-    defaults: ({ timeZone }) => ({ from: `${today(timeZone).slice(0, 8)}01`, to: today(timeZone) }),
+    defaults: ({ timeZone }) => ({ from: `${todayIn(timeZone).slice(0, 8)}01`, to: todayIn(timeZone) }),
     columns: [['id', 'Bill'], ['car', 'Car number'], ['date', 'Date'], ['bill_date', 'Bill date'],
       ['upload_date', 'Uploaded'], ['pages', 'Pages'], ['added_by', 'Added by'], ['link', 'Link']],
     run: (db, { timeZone, baseUrl, params }) => db.prepare(`SELECT b.id, c.reg_no, ${SORT_DATE} AS date, b.bill_date,
@@ -71,7 +59,7 @@ export function reportParams(report, query, ctx) {
   const params = { ...(report.defaults?.(ctx) ?? {}) };
   for (const [key] of report.params ?? []) {
     const v = String(query[key] ?? '');
-    if (DATE_RE.test(v) && !Number.isNaN(Date.parse(v))) params[key] = v;
+    if (isIsoDate(v)) params[key] = v;
   }
   if (params.from && params.to && params.from > params.to) [params.from, params.to] = [params.to, params.from];
   return params;

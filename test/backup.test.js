@@ -105,15 +105,27 @@ test('an upload committed during the snapshot is mirrored before publication', (
   }
 });
 
-test('a snapshot with missing photos is not published or allowed to prune good backups', () => {
+test('a photo lost from the photos folder is reported, but the database backup is still saved', () => {
   addBill('MH12AB1234', 'a');
-  const good = createBackup(config).name;
   addBill('KA01XY1234', 'b');
   fs.rmSync(path.join(config.photosDir, '2026/12/b-thumb.jpg'));
-  nextSecond();
-  assert.throws(() => createBackup({ ...config, backupKeep: 1 }), /incomplete.*missing photo/);
-  assert.deepEqual(listBackups(config).map((b) => b.name), [good]);
+  const r = createBackup(config);
+  assert.deepEqual(r.missingPhotos, ['2026/12/b-thumb.jpg']);
+  assert.deepEqual(listBackups(config).map((b) => b.name), [r.name]);
+  assert.deepEqual(verifyBackup(config, r.name), { name: r.name, bills: 2, missingPhotos: ['2026/12/b-thumb.jpg'] });
   assert.ok(!fs.readdirSync(path.join(config.backupDir, 'snapshots')).some((f) => f.endsWith('.partial')));
+});
+
+test('an older complete backup can be restored even when the current data has lost a photo', () => {
+  addBill('MH12AB1234', 'a');
+  const good = createBackup(config).name;
+  nextSecond();
+  addBill('KA01XY1234', 'b');
+  fs.rmSync(path.join(config.photosDir, '2026/12/b.jpg'));
+  const r = restoreBackup(config, good);
+  assert.equal(r.restored, good);
+  assert.ok(r.safetyBackup, 'the current data is still saved first');
+  assert.deepEqual(billRegs(), ['MH12AB1234']);
 });
 
 test('a legacy database without thumbnail columns can be backed up and restored', () => {
@@ -129,7 +141,7 @@ test('a legacy database without thumbnail columns can be backed up and restored'
   const result = createBackup(config);
   assert.deepEqual(verifyBackup(config, result.name).missingPhotos, []);
   nextSecond();
-  assert.deepEqual(restoreBackup(config, result.name).missingPhotos, []);
+  assert.equal(restoreBackup(config, result.name).restored, result.name);
   assert.deepEqual(billRegs(), ['MH12AB1234']);
 });
 
@@ -198,7 +210,6 @@ test('restore brings back the database and deleted photos, saving the current st
   const r = restoreBackup(config, good);
   assert.equal(r.restored, good);
   assert.equal(r.bills, 1);
-  assert.deepEqual(r.missingPhotos, []);
   assert.deepEqual(billRegs(), ['MH12AB1234']);
   assert.equal(fs.readFileSync(path.join(config.photosDir, '2026/12/a.jpg'), 'utf8'), 'photo a');
   assert.ok(!fs.existsSync(`${config.dbFile}-wal`));

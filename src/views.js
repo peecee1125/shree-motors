@@ -1,6 +1,6 @@
 import { formatReg, isValidReg, REG_RULES } from './reg.js';
 import { clientStrings, commonStrings, passkeyStrings } from './i18n.js';
-import { html, raw, icon } from './html.js';
+import { html, raw, icon, jsonData } from './html.js';
 
 export { esc } from './html.js';
 
@@ -18,10 +18,6 @@ export function fmtTaken(takenAt) {
   const [h, m] = time.split(':').map(Number);
   return `${fmtDate(d, 'UTC')}, ${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
 }
-
-// JSON for <script type="application/json">, safe against "</script>".
-const jsonData = (id, data) =>
-  raw(`<script id="${id}" type="application/json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`);
 
 export function createViews({ timeZone }) {
   const dateOf = (bill) => fmtDate(bill.bill_date || bill.upload_date || bill.created_at, timeZone);

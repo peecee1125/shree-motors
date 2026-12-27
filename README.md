@@ -157,6 +157,8 @@ while photos are copied. The newest `BACKUP_KEEP` (default 30) regular database 
 (`before-upgrade` / `before-restore`) have separate retention so they cannot evict nightly or manual backups.
 Photo copies are never removed.
 
+If a photo file has gone missing from the photos folder, the database is still backed up. The app log names the
+missing files, and **Admin › Backups** shows a warning after **Back up now**; **Check** lists them.
 For protection against fire or theft, also copy the backup folder off the NAS: for example with TerraMaster's backup
 app to a USB disk or cloud storage.
 

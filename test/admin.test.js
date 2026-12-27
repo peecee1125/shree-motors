@@ -287,6 +287,13 @@ test('backups: make one, check it, download it; unknown names are not found', as
     assert.equal((await p.req(`/admin/backups/${bad}/download`)).status, 404, bad);
     assert.equal((await p.req(`/admin/backups/${bad}/restore`)).status, 404, bad);
   }
+
+  // A photo lost from the photos folder (and so from the backup too) still gives a backup, with a warning.
+  fs.rmSync(path.join(server.config.photosDir, month));
+  await new Promise((r) => setTimeout(r, 1000)); // backups are named to the second
+  const incomplete = await p.req('/admin/backups', { form: {} });
+  assert.equal(incomplete.headers.get('location'), '/admin/backups?done=backup_incomplete');
+  assert.match(await p.page('/admin/backups?done=backup_incomplete'), /some photo files are missing/);
 });
 
 test('restore from the browser: asks to type RESTORE, replaces the data, keeps the old copy, app keeps working', async (t) => {
@@ -404,7 +411,7 @@ test('restore recovers from staging copy, replacement rename and final open fail
       assert.ok(await p.hasCar('KA01XY9999'), 'original post-backup data survives');
       assert.ok(await p.hasCar('MH12AB1234'));
       assert.ok(await p.addBill('GJ05QW0001'), 'repository remains writable');
-      for (const suffix of ['.restoring', '.restoring-wal', '.restoring-shm', '.rollback']) {
+      for (const suffix of ['.restoring', '.restoring-wal', '.restoring-shm']) {
         assert.ok(!fs.existsSync(server.config.dbFile + suffix), suffix);
       }
     });
@@ -546,6 +553,7 @@ test('CSV cells that look like formulas are made harmless; report dates are chec
   assert.deepEqual(reportParams(report, { from: '2026-02-10', to: '2026-01-01' }, ctx), { from: '2026-01-01', to: '2026-02-10' });
   const fallback = reportParams(report, { from: "2026-01-01' OR 1=1", to: 'x' }, ctx);
   assert.match(fallback.from, /^\d{4}-\d{2}-01$/);
+  assert.deepEqual(reportParams(report, { from: '2026-02-31', to: '2026-02-30' }, ctx), report.defaults(ctx));
 });
 
 test('report preview caps at 500 but its filtered CSV includes every active row and quoted phone names', async (t) => {

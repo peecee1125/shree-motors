@@ -3,8 +3,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
-import { openDb, createRepo, SCHEMA_VERSION } from './db.js';
-import { createAuth, parseCookies } from './auth.js';
+import { openDb, createRepo } from './db.js';
+import { createAuth } from './auth.js';
+import { readCookie, setCookie } from './cookies.js';
 import { translator, LANGS, hasKey } from './i18n.js';
 import { createViews } from './views.js';
 import { normalizeReg, isValidReg } from './reg.js';
@@ -13,7 +14,8 @@ import { createDevices } from './devices.js';
 import { hashFile } from './photo-hash.js';
 import { createPasskeyRoutes } from './passkeys.js';
 import { createAdmin } from './admin.js';
-import { DatabaseSync } from 'node:sqlite';
+import { todayIn, isIsoDate, parseId } from './format.js';
+import { photoSender } from './photos.js';
 
 // Phones convert every photo to JPEG before upload. HEIC (iPhone format) is refused because only Apple
 // browsers can show it.
@@ -38,7 +40,6 @@ function versionAssets(html) {
 }
 
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') ? n : '/');
-const todayIn = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
 
 export function createApp(config) {
   const open = () => openDb(config.dbFile, {
@@ -60,11 +61,10 @@ export function createApp(config) {
     signedOutAt: (d) => repo.getDevice(d)?.signed_out_at ?? null,
   });
   const passkeys = createPasskeyRoutes({ config, repo, auth,
-    onRegistered: (req, res) => admin.refreshSession(req, res) });
+    onRegistered: (req, res, token) => admin.rebindSession(req, res, token) });
   const views = createViews(config);
   const app = express();
-  const isValidBillDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d))
-    && d <= todayIn(config.timeZone) && d >= '1990-01-01';
+  const isValidBillDate = (d) => isIsoDate(d) && d <= todayIn(config.timeZone) && d >= '1990-01-01';
 
   app.set('trust proxy', config.trustProxy);
   app.disable('x-powered-by');
@@ -77,7 +77,7 @@ export function createApp(config) {
       'Content-Security-Policy':
         "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'",
     });
-    const lang = parseCookies(req.headers.cookie).sm_lang;
+    const lang = readCookie(req, 'sm_lang');
     req.lang = LANGS.includes(lang) ? lang : config.defaultLang;
     req.t = translator(req.lang);
     next();
@@ -111,7 +111,7 @@ export function createApp(config) {
 
   app.get('/lang/:lang', (req, res) => {
     const lang = LANGS.includes(req.params.lang) ? req.params.lang : config.defaultLang;
-    res.append('Set-Cookie', `sm_lang=${lang}; Path=/; Max-Age=31536000; SameSite=Lax`);
+    setCookie(req, res, 'sm_lang', lang, { maxAge: 365 * 86400 });
     res.redirect(303, safeNext(req.query.next));
   });
 
@@ -257,7 +257,7 @@ export function createApp(config) {
   app.get('/api/same-day', (req, res) => {
     const reg = normalizeReg(req.query.reg);
     const date = String(req.query.date || '') || todayIn(config.timeZone);
-    if (!isValidReg(reg) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ count: 0 });
+    if (!isValidReg(reg) || !isIsoDate(date)) return res.status(400).json({ count: 0 });
     res.set('Cache-Control', 'no-store').json({ count: repo.countSameDay(reg, date) });
   });
 
@@ -280,7 +280,8 @@ export function createApp(config) {
   });
 
   const loadBill = (req, res, next) => {
-    const bill = /^\d+$/.test(req.params.id) && repo.getBill(Number(req.params.id));
+    const id = parseId(req.params.id);
+    const bill = id && repo.getBill(id);
     if (!bill) return send(res, views.notFound(ctx(req)), 404);
     req.bill = bill;
     next();
@@ -310,15 +311,9 @@ export function createApp(config) {
     send(res, views.viewer(ctx(req), { bill: req.bill, photo }));
   });
 
-  const sendPhoto = (thumb) => (req, res) => {
-    const photo = /^\d+$/.test(req.params.id) && repo.getPhoto(Number(req.params.id));
-    if (!photo) return res.status(404).send('Not found');
-    const useThumb = thumb && photo.thumb_path;
-    const file = path.resolve(config.photosDir, useThumb ? photo.thumb_path : photo.file_path);
-    if (!file.startsWith(config.photosDir + path.sep)) return res.status(404).send('Not found');
-    res.set({ 'Content-Type': useThumb ? 'image/jpeg' : photo.mime_type, 'Cache-Control': 'private, max-age=86400' });
-    res.sendFile(file, (err) => err && !res.headersSent && res.status(404).send('Not found'));
-  };
+  const sendPhoto = photoSender({
+    photosDir: config.photosDir, lookup: (id) => repo.getPhoto(id), cacheControl: 'private, max-age=86400',
+  });
   app.get('/photos/:id', sendPhoto(false));
   // Small version for lists; older bills without one fall back to the full photo.
   app.get('/photos/:id/thumb', sendPhoto(true));
@@ -347,50 +342,22 @@ export function createApp(config) {
   app.close = () => db.close();
   return app;
 
-  // Validate the staged restore before closing the live connection. In-flight uploads must retry.
+  // Swaps the database for a backup while the app keeps running (see restoreBackup). Uploads that started
+  // before a restore are refused afterwards, so they can't save into the replaced data.
   function restore(name) {
-    const snapshot = new DatabaseSync(path.join(config.backupDir, 'snapshots', name), { readOnly: true });
-    let version;
-    try {
-      version = snapshot.prepare('PRAGMA user_version').get().user_version;
-    } finally {
-      snapshot.close();
-    }
-    if (version > SCHEMA_VERSION) throw new Error('that backup is from a newer version of the app');
-    let closed = false;
-    let keepRollback = false;
-    const rollback = `${config.dbFile}.rollback`;
-    const reconnect = () => {
-      db = open();
-      Object.assign(repo, createRepo(db));
-      app.db = db;
-    };
-    try {
-      const result = restoreBackup(config, name, { force: true, db, beforeReplace: () => {
-        fs.rmSync(rollback, { force: true });
-        db.prepare('VACUUM INTO ?').run(rollback);
-        db.close();
-        closed = true;
-      } });
-      reconnect();
-      restoreGeneration++;
-      return result;
-    } catch (err) {
-      if (closed) {
-        try {
-          try { db.close(); } catch {}
-          for (const ext of ['-wal', '-shm']) fs.rmSync(config.dbFile + ext, { force: true });
-          fs.renameSync(rollback, config.dbFile);
-          reconnect();
-        } catch (recoveryError) {
-          keepRollback = true;
-          throw new Error(`Restore recovery failed; the before-restore backup is retained: ${recoveryError.message}`,
-            { cause: err });
-        }
+    const reopen = () => {
+      const next = open();
+      try {
+        Object.assign(repo, createRepo(next));
+      } catch (err) {
+        next.close();
+        throw err;
       }
-      throw err;
-    } finally {
-      if (!keepRollback) fs.rmSync(rollback, { force: true });
-    }
+      db = next;
+      app.db = next;
+    };
+    const result = restoreBackup(config, name, { force: true, db, beforeReplace: () => db.close(), afterReplace: reopen });
+    restoreGeneration++;
+    return result;
   }
 }

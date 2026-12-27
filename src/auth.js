@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { readCookie, setCookie, clearCookie } from './cookies.js';
+import { seal, unseal } from './signed-token.js';
 
 const COOKIE = 'sm_session';
 const MAX_FAILURES = 10;
@@ -7,21 +9,7 @@ const MAX_GLOBAL_FAILURES = 100;
 const LOCK_MS = 15 * 60 * 1000;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest();
-
-export function parseCookies(header = '') {
-  const out = {};
-  for (const part of header.split(';')) {
-    const i = part.indexOf('=');
-    if (i <= 0) continue;
-    const value = part.slice(i + 1).trim();
-    try {
-      out[part.slice(0, i).trim()] = decodeURIComponent(value);
-    } catch {
-      out[part.slice(0, i).trim()] = value;
-    }
-  }
-  return out;
-}
+const sessionToken = (req) => readCookie(req, COOKIE) ?? '';
 
 /**
  * Sessions are signed cookies: base64url(JSON {exp, iat, d?, pk?}).HMAC.
@@ -39,7 +27,6 @@ export function createAuth(config, {
 } = {}) {
   const passwordKey = sha256(`${config.sessionSecret}:${config.password}`);
   const passkeyKey = sha256(`${config.sessionSecret}:passkey`);
-  const sign = (key, payload) => crypto.createHmac('sha256', key).update(payload).digest('base64url');
   const failures = new Map();
   let global = { count: 0, first: Date.now() };
 
@@ -53,26 +40,15 @@ export function createAuth(config, {
     const data = { exp: now + config.sessionDays * 86400000, iat: now };
     if (d) data.d = d;
     if (pk) data.pk = pk;
-    const payload = Buffer.from(JSON.stringify(data)).toString('base64url');
-    return `${payload}.${sign(pk ? passkeyKey : passwordKey, payload)}`;
+    return seal(pk ? passkeyKey : passwordKey, data);
   }
 
   function verifyToken(token, req) {
-    if (typeof token !== 'string') return null;
-    const [payload, sig, extra] = token.split('.');
-    if (!payload || !sig || extra !== undefined) return null;
-    let data;
-    try {
-      data = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    } catch {
-      return null;
-    }
-    if (!data || typeof data !== 'object') return null;
+    const data = unseal(token, (t) => (t.pk ? passkeyKey : passwordKey));
+    if (!data) return null;
     const { pk, d } = data;
     if (pk !== undefined && !Number.isSafeInteger(pk)) return null;
     if (d !== undefined && !Number.isSafeInteger(d)) return null;
-    const expected = sign(pk ? passkeyKey : passwordKey, payload);
-    if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     if (!(data.exp > Date.now())) return null;
     if (pk && !passkeyExists(pk)) return null;
     const device = d ?? currentDevice(req);
@@ -83,12 +59,6 @@ export function createAuth(config, {
     return { ...(pk && { pk }), ...(d && { d }) };
   }
 
-  function cookieAttrs(req, maxAgeSec) {
-    const attrs = [`Path=/`, `HttpOnly`, `SameSite=Lax`, `Max-Age=${maxAgeSec}`];
-    if (req.secure) attrs.push('Secure');
-    return attrs.join('; ');
-  }
-
   function recordFailure(ip) {
     const f = failures.get(ip) || { count: 0, first: Date.now() };
     f.count += 1;
@@ -97,9 +67,10 @@ export function createAuth(config, {
   }
 
   return {
+    sessionToken,
     /** The signed-in session ({d?} for password, {d?, pk} for passkey), or null. */
-    session: (req) => verifyToken(parseCookies(req.headers.cookie)[COOKIE], req),
-    isLoggedIn: (req) => verifyToken(parseCookies(req.headers.cookie)[COOKIE], req) !== null,
+    session: (req) => verifyToken(sessionToken(req), req),
+    isLoggedIn: (req) => verifyToken(sessionToken(req), req) !== null,
 
     isLockedOut(ip) {
       prune();
@@ -118,11 +89,11 @@ export function createAuth(config, {
 
     login(req, res, { pk } = {}) {
       const d = deviceFor(req, res);
-      res.append('Set-Cookie', `${COOKIE}=${issueToken(pk, d)}; ${cookieAttrs(req, config.sessionDays * 86400)}`);
+      const token = issueToken(pk, d);
+      setCookie(req, res, COOKIE, token, { maxAge: config.sessionDays * 86400 });
+      return token;
     },
 
-    logout(req, res) {
-      res.append('Set-Cookie', `${COOKIE}=; ${cookieAttrs(req, 0)}`);
-    },
+    logout: (req, res) => clearCookie(req, res, COOKIE),
   };
 }
