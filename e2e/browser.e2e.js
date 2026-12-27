@@ -262,7 +262,7 @@ test('Chrome reports no warnings or issues on any page', { skip: skip() }, async
   await signIn(p, srv.url);
   const billId = db().prepare('SELECT id FROM bills WHERE deleted_at IS NULL LIMIT 1').get().id;
   for (const u of ['/', '/add', '/search', '/search?q=1234', '/cars/MH12AB1234', `/bills/${billId}`,
-    `/bills/${billId}/pages/1`, `/bills/${billId}/edit`, '/backup']) {
+    `/bills/${billId}/pages/1`, `/bills/${billId}/edit`, '/backup', '/passkeys']) {
     await visit(srv.url + u);
   }
   await ctx.close();

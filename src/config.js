@@ -37,6 +37,20 @@ export function loadConfig(env = process.env) {
     sessionSecret = fs.readFileSync(secretFile, 'utf8').trim();
   }
 
+  // The address people open the app at, e.g. https://cars.example.com. Passkeys are tied to it.
+  // When not set, it is taken from each request (fine for local testing).
+  let publicUrl = null;
+  if (env.PUBLIC_URL) {
+    let url;
+    try {
+      url = new URL(env.PUBLIC_URL);
+    } catch {}
+    if (!url || !['http:', 'https:'].includes(url.protocol)) {
+      throw new Error('PUBLIC_URL must be a full address like https://cars.example.com');
+    }
+    publicUrl = url.origin;
+  }
+
   const backupHour = env.BACKUP_HOUR === 'off' ? null : Number(env.BACKUP_HOUR ?? 2);
 
   return {
@@ -44,6 +58,7 @@ export function loadConfig(env = process.env) {
     port: Number(env.PORT) || 3000,
     password,
     sessionSecret,
+    publicUrl,
     sessionDays: Number(env.SESSION_DAYS) || 30,
     timeZone: env.APP_TZ || 'Asia/Kolkata',
     defaultLang: env.DEFAULT_LANG === 'hi' ? 'hi' : 'en',
