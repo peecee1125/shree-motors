@@ -4,7 +4,8 @@ import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
 import { openDb, createRepo } from './db.js';
-import { createAuth, parseCookies } from './auth.js';
+import { createAuth } from './auth.js';
+import { readCookie, setCookie } from './cookies.js';
 import { translator, LANGS, hasKey } from './i18n.js';
 import { createViews } from './views.js';
 import { normalizeReg, isValidReg } from './reg.js';
@@ -13,7 +14,8 @@ import { createDevices } from './devices.js';
 import { hashFile } from './photo-hash.js';
 import { createPasskeyRoutes } from './passkeys.js';
 import { createAdmin } from './admin.js';
-import { todayIn, isIsoDate } from './format.js';
+import { todayIn, isIsoDate, parseId } from './format.js';
+import { photoSender } from './photos.js';
 
 // Phones convert every photo to JPEG before upload. HEIC (iPhone format) is refused because only Apple
 // browsers can show it.
@@ -75,7 +77,7 @@ export function createApp(config) {
       'Content-Security-Policy':
         "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'",
     });
-    const lang = parseCookies(req.headers.cookie).sm_lang;
+    const lang = readCookie(req, 'sm_lang');
     req.lang = LANGS.includes(lang) ? lang : config.defaultLang;
     req.t = translator(req.lang);
     next();
@@ -109,7 +111,7 @@ export function createApp(config) {
 
   app.get('/lang/:lang', (req, res) => {
     const lang = LANGS.includes(req.params.lang) ? req.params.lang : config.defaultLang;
-    res.append('Set-Cookie', `sm_lang=${lang}; Path=/; Max-Age=31536000; SameSite=Lax`);
+    setCookie(req, res, 'sm_lang', lang, { maxAge: 365 * 86400 });
     res.redirect(303, safeNext(req.query.next));
   });
 
@@ -278,7 +280,8 @@ export function createApp(config) {
   });
 
   const loadBill = (req, res, next) => {
-    const bill = /^\d+$/.test(req.params.id) && repo.getBill(Number(req.params.id));
+    const id = parseId(req.params.id);
+    const bill = id && repo.getBill(id);
     if (!bill) return send(res, views.notFound(ctx(req)), 404);
     req.bill = bill;
     next();
@@ -308,15 +311,9 @@ export function createApp(config) {
     send(res, views.viewer(ctx(req), { bill: req.bill, photo }));
   });
 
-  const sendPhoto = (thumb) => (req, res) => {
-    const photo = /^\d+$/.test(req.params.id) && repo.getPhoto(Number(req.params.id));
-    if (!photo) return res.status(404).send('Not found');
-    const useThumb = thumb && photo.thumb_path;
-    const file = path.resolve(config.photosDir, useThumb ? photo.thumb_path : photo.file_path);
-    if (!file.startsWith(config.photosDir + path.sep)) return res.status(404).send('Not found');
-    res.set({ 'Content-Type': useThumb ? 'image/jpeg' : photo.mime_type, 'Cache-Control': 'private, max-age=86400' });
-    res.sendFile(file, (err) => err && !res.headersSent && res.status(404).send('Not found'));
-  };
+  const sendPhoto = photoSender({
+    photosDir: config.photosDir, lookup: (id) => repo.getPhoto(id), cacheControl: 'private, max-age=86400',
+  });
   app.get('/photos/:id', sendPhoto(false));
   // Small version for lists; older bills without one fall back to the full photo.
   app.get('/photos/:id/thumb', sendPhoto(true));

@@ -2,14 +2,16 @@
 // The admin session is a separate signed cookie that only goes to /admin pages and lasts an hour.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import path from 'node:path';
 import express from 'express';
-import { parseCookies } from './auth.js';
+import { readCookie, setCookie, clearCookie } from './cookies.js';
+import { seal, unseal } from './signed-token.js';
 import { listBackups, verifyBackup, backupInBackground, isBackupRunning, snapshotPath } from './backup.js';
 import { SCHEMA_VERSION } from './db.js';
 import { cleanLabel } from './passkeys.js';
 import { REPORTS, findReport, reportParams, toCsv } from './reports.js';
 import { createAdminViews } from './admin-views.js';
+import { photoSender } from './photos.js';
+import { parseId } from './format.js';
 
 const COOKIE = 'sm_admin';
 const ADMIN_MS = 60 * 60 * 1000;
@@ -34,49 +36,34 @@ const NOTICES = {
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest();
 
 // sendHtml(res, html, status) is the app's page sender; getDb() the open database (it changes after a restore).
-export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passkeys, restore }) {
+export function createAdmin({ config, repo, getDb, auth, views, sendHtml: send, passkeys, restore }) {
   const adminViews = createAdminViews({ views, timeZone: config.timeZone });
   const key = config.adminPassword && sha256(`${config.sessionSecret}:admin:${config.adminPassword}`);
-  const sign = (payload) => crypto.createHmac('sha256', key).update(payload).digest('base64url');
-  const cookie = (req, value, maxAgeSec) => [`${COOKIE}=${value}`, 'Path=/admin', 'HttpOnly', 'SameSite=Strict',
-    `Max-Age=${maxAgeSec}`, ...(req.secure ? ['Secure'] : [])].join('; ');
+  const cookieOpts = { path: '/admin', sameSite: 'Strict' };
+  // The grant is tied to this workshop session, so it ends with it (sign-out, revoked phone, removed passkey).
   const sessionDigest = (token) => sha256(token).toString('base64url');
-  const issueCookie = (req, res, exp, token = auth.sessionToken(req)) => {
-    const payload = Buffer.from(JSON.stringify({ exp, session: sessionDigest(token) })).toString('base64url');
-    res.append('Set-Cookie', cookie(req, `${payload}.${sign(payload)}`, Math.max(0, Math.ceil((exp - Date.now()) / 1000))));
-  };
-  const clearCookie = (req, res) => res.append('Set-Cookie', cookie(req, '', 0));
+  const issueCookie = (req, res, exp, token = auth.sessionToken(req)) => setCookie(req, res, COOKIE,
+    seal(key, { exp, session: sessionDigest(token) }), { ...cookieOpts, maxAge: Math.max(0, Math.ceil((exp - Date.now()) / 1000)) });
+  const leave = (req, res) => clearCookie(req, res, COOKIE, cookieOpts);
 
   function grantExpiry(req) {
     if (!key) return null;
-    const token = parseCookies(req.headers.cookie)[COOKIE];
-    const [payload, sig, extra] = String(token ?? '').split('.');
-    if (!payload || !sig || extra !== undefined) return null;
-    const expected = sign(payload);
-    if (Buffer.byteLength(sig) !== Buffer.byteLength(expected)
-      || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
-    try {
-      const { exp, session } = JSON.parse(Buffer.from(payload, 'base64url').toString());
-      return exp > Date.now() && session === sessionDigest(auth.sessionToken(req)) ? exp : null;
-    } catch {
-      return null;
-    }
+    const data = unseal(readCookie(req, COOKIE), key);
+    return data && data.exp > Date.now() && data.session === sessionDigest(auth.sessionToken(req)) ? data.exp : null;
   }
 
   const ctxOf = (req) => ({ t: req.t, lang: req.lang, path: req.originalUrl });
   const notice = (req) => NOTICES[req.query.done] ?? null;
-  const send = sendHtml;
   const router = express.Router();
 
   // ---- Entering and leaving ----
   router.get('/admin', (req, res, next) => {
     if (grantExpiry(req) !== null) return next();
-    send(res, (adminViews.login(ctxOf(req), { configured: Boolean(key) })));
+    send(res, adminViews.login(ctxOf(req), { configured: Boolean(key) }));
   });
 
   router.post('/admin/login', (req, res) => {
-    const fail = (status, error) =>
-      send(res, (adminViews.login(ctxOf(req), { configured: Boolean(key), error })), status);
+    const fail = (status, error) => send(res, adminViews.login(ctxOf(req), { configured: Boolean(key), error }), status);
     if (!key) return fail(404);
     if (auth.isLockedOut(req.ip)) return fail(429, 'Too many wrong passwords. Try again in 15 minutes.');
     const attempt = String(req.body?.password ?? '');
@@ -90,7 +77,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   });
 
   router.post('/admin/logout', (req, res) => {
-    clearCookie(req, res);
+    leave(req, res);
     res.redirect(303, '/backup');
   });
 
@@ -102,8 +89,14 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
     res.status(403).set('Cache-Control', 'no-store').send('Admin password needed');
   });
 
-  const page = (res, html) => send(res, html);
-  const notFound = (req, res) => send(res, (views.notFound({ ...ctxOf(req), msg: null, error: null })), 404);
+  const notFound = (req, res) => send(res, views.notFound({ ...ctxOf(req), msg: null, error: null }), 404);
+  // Finds the :id in the address with `lookup` and puts it on req[name]; unknown ids are Not found.
+  const loadBy = (name, lookup) => (req, res, next) => {
+    const id = parseId(req.params.id);
+    req[name] = id && lookup(id);
+    if (!req[name]) return notFound(req, res);
+    next();
+  };
 
   // ---- System ----
   router.get('/admin', (req, res) => {
@@ -116,7 +109,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
       }
     };
     const fileSize = (f) => (fs.existsSync(f) ? fs.statSync(f).size : 0);
-    page(res, adminViews.system(ctxOf(req), {
+    send(res, adminViews.system(ctxOf(req), {
       notice: notice(req),
       info: {
         version: VERSION,
@@ -141,7 +134,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   };
 
   router.get('/admin/backups', (req, res) =>
-    page(res, adminViews.backups(ctxOf(req), { backups: listBackups(config), running: isBackupRunning(), notice: notice(req) })));
+    send(res, adminViews.backups(ctxOf(req), { backups: listBackups(config), running: isBackupRunning(), notice: notice(req) })));
 
   router.post('/admin/backups', async (req, res) => {
     try {
@@ -158,12 +151,12 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
     try {
       result = verifyBackup(config, req.backup.name);
     } catch (err) {
-      return page(res, adminViews.backups(ctxOf(req), {
+      return send(res, adminViews.backups(ctxOf(req), {
         backups: listBackups(config), running: isBackupRunning(),
         notice: { ok: false, text: `${req.backup.name} cannot be used: ${err.message}` },
       }));
     }
-    page(res, adminViews.verifyResult(ctxOf(req), { result }));
+    send(res, adminViews.verifyResult(ctxOf(req), { result }));
   });
 
   router.get('/admin/backups/:name/download', loadBackup, (req, res) => {
@@ -172,10 +165,10 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   });
 
   router.get('/admin/backups/:name/restore', loadBackup, (req, res) =>
-    page(res, adminViews.restoreConfirm(ctxOf(req), { backup: req.backup })));
+    send(res, adminViews.restoreConfirm(ctxOf(req), { backup: req.backup })));
 
   router.post('/admin/backups/:name/restore', loadBackup, (req, res) => {
-    const again = (error) => send(res, (adminViews.restoreConfirm(ctxOf(req), { backup: req.backup, error })), 400);
+    const again = (error) => send(res, adminViews.restoreConfirm(ctxOf(req), { backup: req.backup, error }), 400);
     if (String(req.body?.confirm ?? '').trim().toUpperCase() !== 'RESTORE') return again('Type RESTORE to confirm.');
     if (isBackupRunning()) return again('A backup is running. Wait a minute and try again.');
     try {
@@ -188,7 +181,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   });
 
   // ---- Reports ----
-  router.get('/admin/reports', (req, res) => page(res, adminViews.reports(ctxOf(req), { reports: REPORTS })));
+  router.get('/admin/reports', (req, res) => send(res, adminViews.reports(ctxOf(req), { reports: REPORTS })));
 
   router.get('/admin/reports/:file', (req, res) => {
     const [, id, csv] = /^([a-z-]+)(\.csv)?$/.exec(req.params.file) ?? [];
@@ -198,7 +191,7 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
     const params = reportParams(report, req.query, ctx);
     const baseUrl = config.publicUrl || `${req.protocol}://${req.host}`;
     const rows = report.run(getDb(), { ...ctx, baseUrl, params });
-    if (!csv) return page(res, adminViews.report(ctxOf(req), { report, params, rows, limit: REPORT_ROWS_SHOWN }));
+    if (!csv) return send(res, adminViews.report(ctxOf(req), { report, params, rows, limit: REPORT_ROWS_SHOWN }));
     const stamp = new Intl.DateTimeFormat('en-CA', { timeZone: config.timeZone }).format(new Date());
     res.set({
       'Content-Type': 'text/csv; charset=utf-8',
@@ -208,14 +201,10 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   });
 
   // ---- Phones (devices) ----
-  const loadDevice = (req, res, next) => {
-    req.device = /^\d+$/.test(req.params.id) && repo.getDevice(Number(req.params.id));
-    if (!req.device) return notFound(req, res);
-    next();
-  };
+  const loadDevice = loadBy('device', (id) => repo.getDevice(id));
 
   router.get('/admin/devices', (req, res) =>
-    page(res, adminViews.devices(ctxOf(req), { devices: repo.listDevices(), current: req.deviceId, notice: notice(req) })));
+    send(res, adminViews.devices(ctxOf(req), { devices: repo.listDevices(), current: req.deviceId, notice: notice(req) })));
 
   router.post('/admin/devices/:id/rename', loadDevice, (req, res) => {
     const label = cleanLabel(req.body?.label);
@@ -224,29 +213,25 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
   });
 
   router.get('/admin/devices/:id/signout', loadDevice, (req, res) =>
-    page(res, adminViews.signOutDevice(ctxOf(req), { device: req.device, isCurrent: req.device.id === req.deviceId })));
+    send(res, adminViews.signOutDevice(ctxOf(req), { device: req.device, isCurrent: req.device.id === req.deviceId })));
 
   router.post('/admin/devices/:id/signout', loadDevice, (req, res) => {
     repo.signOutDevice(req.device.id, { removePasskeys: req.body?.remove_passkeys === '1' });
     if (req.device.id !== req.deviceId) return res.redirect(303, '/admin/devices?done=signed_out');
     auth.logout(req, res);
-    clearCookie(req, res);
+    leave(req, res);
     res.redirect(303, '/login?msg=signed_out');
   });
 
   // ---- Passkeys ----
-  router.get('/admin/passkeys', (req, res) => page(res, adminViews.passkeys(ctxOf(req), {
+  router.get('/admin/passkeys', (req, res) => send(res, adminViews.passkeys(ctxOf(req), {
     passkeys: repo.listPasskeys(), current: auth.session(req)?.pk, notice: notice(req),
   })));
 
   router.use(passkeys.admin);
 
-  const loadPasskey = (req, res, next) => {
-    req.passkey = /^\d+$/.test(req.params.id) && repo.getPasskey(Number(req.params.id));
-    if (!req.passkey) return notFound(req, res);
-    next();
-  };
-  router.get('/admin/passkeys/:id/remove', loadPasskey, (req, res) => page(res, adminViews.removePasskey(ctxOf(req), {
+  const loadPasskey = loadBy('passkey', (id) => repo.getPasskey(id));
+  router.get('/admin/passkeys/:id/remove', loadPasskey, (req, res) => send(res, adminViews.removePasskey(ctxOf(req), {
     passkey: req.passkey, isCurrent: auth.session(req)?.pk === req.passkey.id,
   })));
   router.post('/admin/passkeys/:id/remove', loadPasskey, (req, res) => {
@@ -255,40 +240,30 @@ export function createAdmin({ config, repo, getDb, auth, views, sendHtml, passke
     if (!isCurrent) return res.redirect(303, '/admin/passkeys?done=passkey_removed');
     // Removing this phone's own passkey signs it out, like removing any other phone's.
     auth.logout(req, res);
-    res.append('Set-Cookie', cookie(req, '', 0));
+    leave(req, res);
     res.redirect(303, '/login?msg=passkey_removed');
   });
 
   // ---- Deleted bills ----
-  const loadDeleted = (req, res, next) => {
-    req.bill = /^\d+$/.test(req.params.id) && repo.getDeletedBill(Number(req.params.id));
-    if (!req.bill) return notFound(req, res);
-    next();
-  };
+  const loadDeleted = loadBy('bill', (id) => repo.getDeletedBill(id));
   router.get('/admin/deleted', (req, res) =>
-    page(res, adminViews.deleted(ctxOf(req), { bills: repo.deletedBills(), notice: notice(req) })));
-  router.get('/admin/deleted/:id', loadDeleted, (req, res) => page(res, adminViews.deletedBill(ctxOf(req), { bill: req.bill })));
+    send(res, adminViews.deleted(ctxOf(req), { bills: repo.deletedBills(), notice: notice(req) })));
+  router.get('/admin/deleted/:id', loadDeleted, (req, res) => send(res, adminViews.deletedBill(ctxOf(req), { bill: req.bill })));
   router.post('/admin/deleted/:id/undelete', loadDeleted, (req, res) => {
     repo.undeleteBill(req.bill.id, req.deviceId);
     res.redirect(303, '/admin/deleted?done=undeleted');
   });
 
   // Photos of any bill, deleted or not.
-  const sendPhoto = (thumb) => (req, res) => {
-    const photo = /^\d+$/.test(req.params.id) && repo.photoIncludingDeleted(Number(req.params.id));
-    if (!photo) return res.status(404).send('Not found');
-    const useThumb = thumb && photo.thumb_path;
-    const file = path.resolve(config.photosDir, useThumb ? photo.thumb_path : photo.file_path);
-    if (!file.startsWith(config.photosDir + path.sep)) return res.status(404).send('Not found');
-    res.set({ 'Content-Type': useThumb ? 'image/jpeg' : photo.mime_type, 'Cache-Control': 'private, no-store' });
-    res.sendFile(file, (err) => err && !res.headersSent && res.status(404).send('Not found'));
-  };
+  const sendPhoto = photoSender({
+    photosDir: config.photosDir, lookup: (id) => repo.photoIncludingDeleted(id), cacheControl: 'private, no-store',
+  });
   router.get('/admin/photos/:id', sendPhoto(false));
   router.get('/admin/photos/:id/thumb', sendPhoto(true));
 
   return {
     router,
-    clearCookie,
+    clearCookie: leave,
     rebindSession(req, res, token) {
       // Registration changes the workshop session, but must not extend the owner's original hour.
       const exp = grantExpiry(req);

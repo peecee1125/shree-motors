@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { parseCookies } from './auth.js';
+import { readCookie, setCookie } from './cookies.js';
 
 // Each browser gets a random id in a long-lived cookie; only its hash is stored. It says which phone made a
 // change, not who is signed in (sign-in is still the session cookie).
@@ -9,7 +9,6 @@ const SEEN_EVERY_MS = 3600 * 1000;
 const TOKEN_RE = /^[\w-]{43}$/;
 
 const hash = (token) => crypto.createHash('sha256').update(token).digest('hex');
-
 // "iPhone · Safari", "Android · Chrome", ... A starting name that can be renamed later.
 export function deviceLabel(ua = '') {
   const device = [
@@ -23,14 +22,10 @@ export function deviceLabel(ua = '') {
 }
 
 export function createDevices(repo, { now = Date.now } = {}) {
-  const setCookie = (req, res, token) => {
-    const attrs = [`${COOKIE}=${token}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${MAX_AGE_SEC}`];
-    if (req.secure) attrs.push('Secure');
-    res.append('Set-Cookie', attrs.join('; '));
-  };
+  const setDeviceCookie = (req, res, token) => setCookie(req, res, COOKIE, token, { maxAge: MAX_AGE_SEC });
 
   const known = (req) => {
-    const token = parseCookies(req.headers.cookie)[COOKIE];
+    const token = readCookie(req, COOKIE);
     return TOKEN_RE.test(token ?? '') ? { token, row: repo.deviceByToken(hash(token)) } : { token, row: null };
   };
 
@@ -41,14 +36,14 @@ export function createDevices(repo, { now = Date.now } = {}) {
       // At most one write an hour, which also keeps the cookie from expiring on phones in use.
       if (now() - Date.parse(row.last_seen_at) > SEEN_EVERY_MS) {
         repo.deviceSeen(row.id);
-        setCookie(req, res, token);
+        setDeviceCookie(req, res, token);
       }
       return row.id;
     }
     const fresh = crypto.randomBytes(32).toString('base64url');
     const ua = String(req.headers['user-agent'] ?? '').slice(0, 300);
     const id = repo.addDevice(hash(fresh), deviceLabel(ua), ua || null);
-    setCookie(req, res, fresh);
+    setDeviceCookie(req, res, fresh);
     return id;
   }
   identify.lookup = (req) => known(req).row?.id ?? null;

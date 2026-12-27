@@ -1,6 +1,7 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { createAuth, parseCookies } from '../src/auth.js';
+import { createAuth } from '../src/auth.js';
+import { parseCookies } from '../src/cookies.js';
 
 const config = { sessionSecret: 'secret', password: 'correct-horse', sessionDays: 30 };
 

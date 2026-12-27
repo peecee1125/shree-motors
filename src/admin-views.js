@@ -1,5 +1,5 @@
 // Admin pages (English only; used by the workshop owner, usually on a bigger screen).
-import { html, raw, icon } from './html.js';
+import { html, raw, icon, jsonData } from './html.js';
 import { formatReg } from './reg.js';
 import { fmtDate, fmtTaken } from './views.js';
 import { passkeyStrings } from './i18n.js';
@@ -13,9 +13,6 @@ const TABS = [
   ['passkeys', '/admin/passkeys', 'Passkeys'],
   ['deleted', '/admin/deleted', 'Deleted bills'],
 ];
-
-const jsonData = (id, data) =>
-  raw(`<script id="${id}" type="application/json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`);
 
 export function createAdminViews({ views, timeZone }) {
   const when = (iso) => (iso ? localTime(iso, timeZone) : '—');

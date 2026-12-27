@@ -8,7 +8,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from '@simplewebauthn/server';
-import { parseCookies } from './auth.js';
+import { readCookie, setCookie, clearCookie } from './cookies.js';
 
 const CHALLENGE_COOKIE = 'sm_wa';
 const CHALLENGE_MS = 5 * 60 * 1000;
@@ -26,8 +26,7 @@ export const cleanLabel = (s) => String(s ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '')
 // One-time challenges, kept on the server and found again through a short-lived cookie.
 export function createChallengeStore() {
   const pending = new Map();
-  const cookie = (req, value, maxAge) =>
-    `${CHALLENGE_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${req.secure ? '; Secure' : ''}`;
+  const opts = { sameSite: 'Strict' };
   return {
     put(req, res, data) {
       const now = Date.now();
@@ -35,12 +34,12 @@ export function createChallengeStore() {
       while (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value);
       const id = crypto.randomBytes(18).toString('base64url');
       pending.set(id, { ...data, exp: now + CHALLENGE_MS });
-      res.append('Set-Cookie', cookie(req, id, CHALLENGE_MS / 1000));
+      setCookie(req, res, CHALLENGE_COOKIE, id, { ...opts, maxAge: CHALLENGE_MS / 1000 });
     },
     // Each challenge can be used once, for the kind of request it was made for.
     take(req, res, kind) {
-      const id = parseCookies(req.headers.cookie)[CHALLENGE_COOKIE];
-      res.append('Set-Cookie', cookie(req, '', 0));
+      const id = readCookie(req, CHALLENGE_COOKIE);
+      clearCookie(req, res, CHALLENGE_COOKIE, opts);
       const entry = id && pending.get(id);
       if (!entry) return null;
       pending.delete(id);

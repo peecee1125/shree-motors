@@ -1,4 +1,7 @@
-// Date and size helpers shared by the app, Admin, reports and backups.
+// Date, size and id helpers shared by the app, Admin, reports and backups.
+
+// A database id from the address ("12" -> 12); anything else -> null.
+export const parseId = (s) => (/^\d{1,15}$/.test(String(s)) ? Number(s) : null);
 
 // "YYYY-MM-DD" for today in the workshop's time zone.
 export const todayIn = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
