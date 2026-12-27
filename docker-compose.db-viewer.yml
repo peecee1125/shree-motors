@@ -1,0 +1,18 @@
+# Optional read-only database viewer (sqlite-web), as its own Portainer stack next to `shree-motors`.
+# For looking at tables, running SELECT queries and exporting CSV on the home network. It cannot change data.
+# Do NOT add it to the Cloudflare tunnel.
+services:
+  db-viewer:
+    image: ghcr.io/coleifer/sqlite-web:latest
+    container_name: shree-motors-db-viewer
+    restart: unless-stopped
+    # Same user as the app, so files SQLite creates next to the database stay writable by the app.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    command: ["shree-motors.db", "--read-only", "--password"]
+    environment:
+      SQLITE_WEB_PASSWORD: ${VIEWER_PASSWORD:?Set VIEWER_PASSWORD}
+    ports:
+      - "${VIEWER_PORT:-3201}:8080"
+    volumes:
+      # The app's database folder (DB_PATH in the app's stack).
+      - ${DB_PATH:-/Volume1/ShreeMotorsApp/db}:/data

@@ -103,7 +103,10 @@
     const shrunk = keep ? null : await toJpeg(img, MAX_SIDE, 0.85);
     const thumb = await toJpeg(img, THUMB_SIDE, 0.7);
     img.src = '';
-    return { photo: shrunk && shrunk.size < file.size ? shrunk : file, thumb };
+    // Always send JPEG unless the original is already a smaller JPEG; other formats (e.g. iPhone HEIC)
+    // can't be shown by every browser.
+    const useShrunk = shrunk && (file.type !== 'image/jpeg' || shrunk.size < file.size);
+    return { photo: useShrunk ? shrunk : file, thumb };
   }
 
   function addFiles(files) {

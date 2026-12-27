@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openDb, createRepo, fuzzyReg } from '../src/db.js';
+import { openDb, createRepo, fuzzyReg, SCHEMA_VERSION } from '../src/db.js';
 
 let dir, db, repo;
 const photo = (name = 'a.jpg') => ({ filePath: name, mimeType: 'image/jpeg', size: 10 });
@@ -107,4 +107,98 @@ test('upgrading an older database adds columns and dates past uploads in worksho
   repo = createRepo(db);
   assert.equal(repo.billsForReg('MH12AB1234')[0].upload_date, '2026-12-26');
   openDb(file).close(); // running the upgrade twice is harmless
+});
+
+// A database as the app left it before schema versioning (user_version 0).
+function legacyDb(file, extraSql = '') {
+  const old = new DatabaseSync(file, { enableForeignKeyConstraints: false });
+  old.exec(`CREATE TABLE bills (id INTEGER PRIMARY KEY AUTOINCREMENT, reg_no TEXT NOT NULL, bill_date TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT, deleted_at TEXT, source TEXT NOT NULL DEFAULT 'manual',
+      client_id TEXT, upload_date TEXT);
+    CREATE INDEX idx_bills_reg ON bills(reg_no);
+    CREATE UNIQUE INDEX idx_bills_client_id ON bills(client_id) WHERE client_id IS NOT NULL;
+    CREATE TABLE photos (id INTEGER PRIMARY KEY AUTOINCREMENT, bill_id INTEGER NOT NULL REFERENCES bills(id),
+      position INTEGER NOT NULL, file_path TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL,
+      thumb_path TEXT);
+    INSERT INTO bills (id, reg_no, bill_date, created_at, upload_date, client_id) VALUES
+      (1, 'MH12AB1234', '2025-01-01', '2026-01-01T10:00:00.000Z', '2026-01-01', 'c1'),
+      (2, 'KA01XY1234', NULL, '2026-02-01T10:00:00.000Z', '2026-02-01', NULL),
+      (5, 'MH12AB1234', NULL, '2026-03-01T10:00:00.000Z', '2026-03-01', NULL);
+    UPDATE bills SET deleted_at = '2026-03-02T00:00:00.000Z' WHERE id = 2;
+    INSERT INTO photos (bill_id, position, file_path, mime_type, size_bytes) VALUES
+      (1, 1, 'a.jpg', 'image/jpeg', 1), (1, 2, 'b.jpg', 'image/jpeg', 1), (5, 1, 'c.jpg', 'image/jpeg', 1);
+    ${extraSql}`);
+  old.close();
+}
+
+test('a new database starts at the latest schema, and reopening changes nothing', () => {
+  const version = () => db.prepare('PRAGMA user_version').get().user_version;
+  assert.equal(version(), SCHEMA_VERSION);
+  let called = false;
+  openDb(path.join(dir, 'test.db'), { beforeUpgrade: () => { called = true; } }).close();
+  assert.equal(called, false);
+});
+
+test('upgrading a pre-versioning database keeps every bill, photo and id, with each car stored once', () => {
+  db.close();
+  const file = path.join(dir, 'legacy.db');
+  legacyDb(file);
+  const calls = [];
+  db = openDb(file, { beforeUpgrade: (conn, from, to) => calls.push([from, to]) });
+  repo = createRepo(db);
+
+  assert.deepEqual(calls, [[0, SCHEMA_VERSION]]);
+  assert.deepEqual(db.prepare('SELECT reg_no, reg_fuzzy FROM cars ORDER BY id').all().map((r) => ({ ...r })),
+    [{ reg_no: 'MH12AB1234', reg_fuzzy: 'MH12A81234' }, { reg_no: 'KA01XY1234', reg_fuzzy: 'KA01XY1234' }]);
+  assert.deepEqual(repo.billsForReg('MH12AB1234').map((b) => b.id), [5, 1]);
+  assert.equal(repo.getBill(1).photo_count, 2);
+  assert.equal(repo.getBill(2), undefined, 'deleted bills stay deleted');
+  assert.equal(repo.billIdForClientId('c1'), 1);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+  // New bills continue after the highest old id, so links to old bills never point at new ones.
+  assert.equal(repo.createBill('MH12AB1234', null, '2026-12-26', [photo()]), 6);
+  db.close();
+  db = openDb(file, { beforeUpgrade: () => assert.fail('already upgraded') });
+});
+
+test('an upgrade that fails leaves the database exactly as it was', () => {
+  db.close();
+  const file = path.join(dir, 'broken.db');
+  // A photo pointing at a bill that doesn't exist: the upgrade's link check must refuse it.
+  legacyDb(file, "INSERT INTO photos (bill_id, position, file_path, mime_type, size_bytes) VALUES (99, 1, 'x.jpg', 'image/jpeg', 1);");
+  assert.throws(() => openDb(file), /broken links/);
+  const raw = new DatabaseSync(file);
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 0);
+  assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM bills WHERE reg_no IS NOT NULL').get().n, 3);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'cars'").get().n, 0);
+  raw.close();
+  db = openDb(path.join(dir, 'test.db'));
+});
+
+test('a database from a newer app version is refused instead of being misread', () => {
+  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+  assert.throws(() => openDb(path.join(dir, 'test.db')), /newer version of the app/);
+});
+
+test('changing a bill\'s number moves it to that car and records which device did what', () => {
+  const dev = repo.addDevice('hash-1', 'iPhone · Safari', 'UA');
+  const id = repo.createBill('MH12AB1234', null, '2026-12-26', [{ ...photo(), sha256: 'abc' }], { deviceId: dev });
+  assert.ok(repo.updateReg(id, 'MH12AB1235', dev));
+  assert.deepEqual(repo.billsForReg('MH12AB1234'), []);
+  assert.deepEqual(repo.billsForReg('MH12AB1235').map((b) => b.id), [id]);
+  assert.deepEqual(repo.findCars('1234'), [], 'a car with no bills left is not offered in search');
+  assert.ok(repo.deleteBill(id, dev));
+  const row = db.prepare('SELECT created_by, updated_by, deleted_by FROM bills WHERE id = ?').get(id);
+  assert.deepEqual({ ...row }, { created_by: dev, updated_by: dev, deleted_by: dev });
+  assert.equal(db.prepare('SELECT sha256 FROM photos WHERE bill_id = ?').get(id).sha256, 'abc');
+});
+
+test('searches and lists use indexes instead of reading every bill', () => {
+  const plan = (sql) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join(' | ');
+  const recent = plan(`SELECT b.id FROM bills b JOIN cars c ON c.id = b.car_id WHERE b.deleted_at IS NULL
+    ORDER BY b.created_at DESC, b.id DESC LIMIT 10`);
+  assert.match(recent, /idx_bills_recent/);
+  assert.doesNotMatch(recent, /TEMP B-TREE/);
+  assert.match(plan("SELECT b.id FROM bills b JOIN cars c ON c.id = b.car_id WHERE c.reg_no = 'X'"), /idx_bills_car/);
 });

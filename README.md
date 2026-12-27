@@ -39,7 +39,8 @@ Other details:
   (Settings › Display & Brightness › Text Size), strong contrast, every button at least 44pt, and a visible
   press effect on every tap.
 - **Photos are made small on the phone** as soon as they are picked (about 2200px JPEG, plus a thumbnail for lists),
-  so old phones don't run out of memory and uploads are quick on mobile data.
+  so old phones don't run out of memory and uploads are quick on mobile data. Every photo is stored as JPEG
+  (iPhone HEIC is converted), so any browser can show it.
 - **Nothing is lost by accident:** the car number, date and photos are kept on the phone until the bill is saved,
   so going Back, switching language or closing Safari doesn't lose them.
 - **Works with a weak signal:** if there's no internet when **Save** is pressed (or the upload stalls), the bill is
@@ -47,6 +48,8 @@ Other details:
 - **Home Screen app:** add it from Safari (Share › Add to Home Screen) for a full-screen app with its own icon.
 - After 10 wrong passwords an address is blocked for 15 minutes (100 wrong passwords from anywhere blocks all sign-ins for 15 minutes).
 - Bills are dated by the bill date if entered, otherwise the upload date in India time.
+- Each bill records which phone added, changed or deleted it (each browser gets its own device record,
+  e.g. "iPhone · Safari"). Not shown in the app yet; it's there for staff logins and change history later.
 
 ## Run it on a computer (for testing)
 
@@ -116,6 +119,10 @@ Push to `main`, wait for the **Test and publish image** action on GitHub to fini
 click **Update the stack** with **Re-pull image** turned on. Bills and photos live in the NAS folders, so updates
 don't touch them.
 
+When a new version changes the database layout, the app upgrades it on start, after saving a `before-upgrade`
+backup. The log shows `Upgrading the database (schema X to Y)`. An older app version refuses to open an upgraded
+database (instead of misreading it); to go back, run the older version and restore the `before-upgrade` backup.
+
 To stay on a known version, set `IMAGE_TAG` to one of the `sha-…` tags listed under the repo's **Packages**, and set it
 back to `latest` later.
 
@@ -128,8 +135,9 @@ The backup folder (`BACKUP_PATH`, or `BACKUP_DIR` outside Docker) holds:
 - `snapshots/shree-motors-YYYYMMDD-HHMMSS-<kind>.db`: a safe, complete copy of the database, taken while the app is running.
 - `photos/`: a copy of every bill photo. Photos never change, so each backup only copies new ones.
 
-Backups are taken **automatically every night** at `BACKUP_HOUR` (default 2 am India time), and whenever someone taps
-**Back up now** on the Backup page. The newest `BACKUP_KEEP` (default 30) database copies are kept. Photo copies are never removed.
+Backups are taken **automatically every night** at `BACKUP_HOUR` (default 2 am India time), whenever someone taps
+**Back up now** on the Backup page, and before a database upgrade. They run in the background, so the app stays quick
+while photos are copied. The newest `BACKUP_KEEP` (default 30) database copies are kept. Photo copies are never removed.
 
 For protection against fire or theft, also copy the backup folder off the NAS: for example with TerraMaster's backup
 app to a USB disk or cloud storage.
@@ -193,6 +201,29 @@ All settings go in `.env` (or Portainer's environment variables). See [.env.exam
 | `DEFAULT_LANG` | `en` | `en` or `hi` |
 | `MAX_PHOTO_MB` / `MAX_PHOTOS_PER_BILL` | `20` / `10` | Upload limits |
 
+## Looking at the data (optional, home network only)
+
+[docker-compose.db-viewer.yml](docker-compose.db-viewer.yml) runs [sqlite-web](https://github.com/coleifer/sqlite-web),
+a read-only database browser: see tables, run `SELECT` queries, export CSV. It cannot change anything.
+
+1. Portainer: **Stacks → Add stack**, name it `shree-motors-db-viewer`, paste the file.
+2. Environment variables: `VIEWER_PASSWORD` (its own password, 12+ characters), and the same `PUID` / `PGID` /
+   `DB_PATH` as the app's stack if you changed them there.
+3. Deploy, then open `http://<nas-ip>:3201` on the home network.
+
+Don't add it to the Cloudflare tunnel. Stop the stack when you're not using it.
+
+Main tables: `cars` (one row per car number), `bills` (one per bill; `car_id` → `cars`), `photos` (pages of a bill,
+files under the photos folder), `devices` (phones and browsers that have signed in). Deleted bills stay in `bills` with
+`deleted_at` set. Example:
+
+```sql
+SELECT c.reg_no, COUNT(*) AS bills, MAX(COALESCE(b.bill_date, b.upload_date)) AS last_visit
+FROM bills b JOIN cars c ON c.id = b.car_id
+WHERE b.deleted_at IS NULL
+GROUP BY c.id ORDER BY last_visit DESC;
+```
+
 ## Development
 
 ```sh
@@ -204,6 +235,9 @@ npm run icons          # redraw the PNG app icons from public/icon.svg (needs Go
 
 Code layout: `src/` server (Express, built-in SQLite), `public/` browser scripts and styles, `test/` server tests,
 `e2e/` browser tests, `scripts/` tools.
+
+Database changes go in `MIGRATIONS` in [src/db.js](src/db.js): add a new step at the end, never edit one that has
+shipped. `PRAGMA user_version` records how many steps a database has had.
 
 ## Not yet built
 

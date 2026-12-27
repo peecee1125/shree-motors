@@ -78,6 +78,19 @@ test('add a two-page bill: pages listed, shrunk, thumbnails made, bill saved', {
   }
 });
 
+test('a small non-JPEG photo is still stored as JPEG', { skip: skip() }, async () => {
+  await freshAdd();
+  await page.fill('#reg', 'KL07JP0001');
+  // A 1×1 PNG is far smaller than any JPEG of it, which used to keep the original format.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  await addPhotos('#photo-input', { name: 'tiny.png', mimeType: 'image/png', buffer: png });
+  await page.click('#save-btn');
+  await page.waitForURL(/\/bills\/\d+\?msg=saved/);
+  const { mime_type, file_path } = db().prepare('SELECT mime_type, file_path FROM photos ORDER BY id DESC LIMIT 1').get();
+  assert.equal(mime_type, 'image/jpeg');
+  assert.match(file_path, /\.jpg$/);
+});
+
 test('removing a page renumbers the rest', { skip: skip() }, async () => {
   await freshAdd();
   await addPhotos('#photo-input', [photo1, photo2, photo1]);
@@ -113,7 +126,7 @@ test('missing or wrong car number, or no photo, shows a clear message without up
 });
 
 test('a second bill for the same car on the same day asks first', { skip: skip() }, async () => {
-  const count = () => db().prepare("SELECT COUNT(*) AS n FROM bills WHERE reg_no = 'MH12AB1234'").get().n;
+  const count = () => db().prepare("SELECT COUNT(*) AS n FROM bills b JOIN cars c ON c.id = b.car_id WHERE c.reg_no = 'MH12AB1234'").get().n;
   await freshAdd('?reg=MH12AB1234');
   await addPhotos('#photo-input', photo1);
   await page.click('#save-btn');
@@ -146,7 +159,7 @@ test('server-side errors come back as a message and keep the chosen photos', { s
 });
 
 test('no internet: the bill is kept on the phone and uploads by itself later', { skip: skip() }, async () => {
-  const count = () => db().prepare("SELECT COUNT(*) AS n FROM bills WHERE reg_no = 'GJ05QW4321'").get().n;
+  const count = () => db().prepare("SELECT COUNT(*) AS n FROM bills b JOIN cars c ON c.id = b.car_id WHERE c.reg_no = 'GJ05QW4321'").get().n;
   await freshAdd();
   await page.fill('#reg', 'GJ05QW4321');
   await addPhotos('#photo-input', [photo1, photo2]);
@@ -163,7 +176,7 @@ test('no internet: the bill is kept on the phone and uploads by itself later', {
   await page.goto(`${srv.url}/search`); // any page uploads waiting bills
   await page.waitForFunction(() => /uploaded/.test(document.getElementById('outbox').textContent));
   assert.equal(count(), 1);
-  assert.equal(db().prepare("SELECT COUNT(*) AS n FROM photos p JOIN bills b ON b.id = p.bill_id WHERE b.reg_no = 'GJ05QW4321'").get().n, 2);
+  assert.equal(db().prepare("SELECT COUNT(*) AS n FROM photos p JOIN bills b ON b.id = p.bill_id JOIN cars c ON c.id = b.car_id WHERE c.reg_no = 'GJ05QW4321'").get().n, 2);
   assert.equal(await page.evaluate(async () => (await window.SMStore.listOutbox()).length), 0);
 });
 
